@@ -53,7 +53,10 @@ jobs:
         run: |
           # compileSdk is android-37.2; gomobile AAR packaging also
           # needs the android-24 platform (androidapi 24).
-          sdkmanager "platforms;android-37.2" "platforms;android-24" "build-tools;37.0.0" "ndk;28.2.13676358"
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          sdkmanager --list > "$RUNNER_TEMP/ci-logs/sdkmanager-list.txt" 2>&1 || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37.2" "platforms;android-24" "build-tools;37.0.0" "ndk;28.2.13676358" 2>&1 | tee "$RUNNER_TEMP/ci-logs/sdkmanager-install.txt"
 
       - name: Build libbox AAR (official sing-box, arm64)
         shell: bash
@@ -72,9 +75,10 @@ jobs:
       - name: Pub get / analyze / test
         shell: bash
         run: |
-          flutter pub get
-          flutter analyze lib test packages
-          flutter test
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          flutter pub get 2>&1 | tee "$RUNNER_TEMP/ci-logs/pub-get.txt"
+          flutter analyze lib test packages 2>&1 | tee "$RUNNER_TEMP/ci-logs/analyze.txt"
+          flutter test 2>&1 | tee "$RUNNER_TEMP/ci-logs/test.txt"
 
       - name: Restore release keystore (optional)
         shell: bash
@@ -96,7 +100,8 @@ jobs:
           EASYLINK_KEY_ALIAS: ${{ secrets.EASYLINK_KEY_ALIAS }}
           EASYLINK_KEY_PASSWORD: ${{ secrets.EASYLINK_KEY_PASSWORD }}
         run: |
-          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          flutter build apk --release --target-platform android-arm64 --split-per-abi 2>&1 | tee "$RUNNER_TEMP/ci-logs/build-apk.txt"
           ls -lh build/app/outputs/flutter-apk/
 
       - name: Upload phone arm64 artifact
@@ -105,3 +110,11 @@ jobs:
           name: easylink-phone-arm64-${{ env.SIGNING }}-${{ github.run_number }}
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           if-no-files-found: error
+
+      - name: Upload CI logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: easylink-ci-logs-${{ github.run_number }}
+          path: ${{ runner.temp }}/ci-logs
+          if-no-files-found: ignore
