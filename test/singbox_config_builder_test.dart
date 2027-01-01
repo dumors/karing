@@ -325,6 +325,152 @@ void main() {
     expect(urltest['outbounds'], ['node-b']);
   });
 
+  test('default CN DNS lists overlapping produce unique server tags', () {
+    // Mirrors SettingManager defaults for region cn on Android:
+    // udp://223.6.6.6 (and 8.8.8.8) appear in several lists at once.
+    // Regression: this generated duplicate tag
+    // dns-udp-223-6-6-6-via-direct and the core refused to start.
+    SingboxConfigBuilder.settings
+      ..resolverDns = [
+        'local',
+        'https://1.1.1.1/dns-query',
+        'https://8.8.8.8/dns-query',
+        'udp://223.6.6.6',
+      ]
+      ..directDns = [
+        'local',
+        'udp://8.8.8.8',
+        'udp://8.8.4.4',
+        'udp://223.6.6.6',
+      ]
+      ..proxyDns = [
+        'https://1.1.1.1/dns-query',
+        'https://8.8.8.8/dns-query',
+        'https://dns.google/dns-query',
+      ];
+    final dns = SingboxConfigBuilder.dns(
+      true,
+      SingboxExportType.karing,
+      kOutboundTagUrltest,
+      null,
+    );
+    expect(dns.error, isNull);
+    final servers = dns.data!.servers.cast<Map<String, dynamic>>();
+    final tags = servers.map((s) => s['tag'] as String).toList();
+    expect(
+      tags.toSet(),
+      hasLength(tags.length),
+      reason: 'duplicate tags: $tags',
+    );
+    // Group primaries keep the names rules/final reference.
+    expect(
+      tags,
+      containsAll(['dns-resolver', 'dns-direct', 'dns-proxy', 'dns-fakeip']),
+    );
+    expect(dns.data!.finalServer, 'dns-proxy');
+    for (final rule in dns.data!.rules) {
+      expect(tags, contains((rule as Map)['server']));
+    }
+    for (final server in servers) {
+      final resolver = server['domain_resolver'];
+      if (resolver is Map) {
+        expect(tags, contains(resolver['server']));
+      }
+    }
+  });
+
+  test('duplicate node names are renamed, identical ones merged', () {
+    final result = SingboxConfigBuilder.outbounds(
+      kOutboundTagUrltest,
+      {'node-a', 'direct'},
+      {},
+      null,
+      [
+        {'type': 'vless', 'tag': 'node-a', 'server': 'a.example.com'},
+        {'type': 'vless', 'tag': 'node-a', 'server': 'b.example.com'},
+        {'type': 'vless', 'tag': 'node-a', 'server': 'a.example.com'},
+        {'type': 'vless', 'tag': 'direct', 'server': 'c.example.com'},
+      ],
+      null,
+      {},
+      [],
+      null,
+      null,
+      SingboxExportType.karing,
+    );
+    expect(result.error, isNull);
+    final tags = result.data!.map((o) => (o as Map)['tag'] as String).toList();
+    expect(
+      tags.toSet(),
+      hasLength(tags.length),
+      reason: 'duplicate tags: $tags',
+    );
+    expect(tags, containsAll(['node-a', 'node-a-2', 'direct', 'direct-2']));
+    final urltest =
+        result.data!.firstWhere((o) => (o as Map)['type'] == 'urltest') as Map;
+    // Membership expands to renamed variants; built-in direct stays.
+    expect(
+      urltest['outbounds'],
+      containsAll(['node-a', 'node-a-2', 'direct-2']),
+    );
+    expect(urltest['outbounds'], isNot(contains('direct')));
+  });
+
+  test('rule-set tag collision renames instead of misreferencing', () {
+    SingboxConfigBuilder.settings.geositeDir = '/data/rulesets/geosite';
+    SingboxConfigBuilder.settings.ruleSetFileExists = (_) => true;
+    SingboxConfigBuilder.settings.extraRuleSets = [
+      {
+        'type': 'remote',
+        'tag': 'geosite-youtube',
+        'format': 'binary',
+        'url': 'https://example.com/other.srs',
+      },
+    ];
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'video'
+      ..ruleSetBuildIn = ['geosite:youtube']
+      ..ruleSet = ['geosite-youtube'];
+    final route = routeWith(group);
+    final tags = route.ruleSet.map((d) => (d as Map)['tag'] as String).toList();
+    expect(tags.toSet(), hasLength(tags.length));
+    expect(tags, containsAll(['geosite-youtube', 'geosite-youtube-2']));
+    final rule = route.rules.last as Map;
+    expect(rule['rule_set'], containsAll(tags));
+  });
+
+  test('diversion rule to unknown outbound falls back with warning', () {
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'gone'
+      ..domainSuffix = ['example.com'];
+    final route = SingboxConfigBuilder.route(
+      '',
+      '',
+      '',
+      '',
+      null,
+      null,
+      null,
+      true,
+      const [],
+      {},
+      null,
+      [Tuple3(group, ProxyConfig()..tag = 'removed-node', const [])],
+      const [],
+      null,
+      null,
+      null,
+      null,
+      'group-1',
+      SingboxExportType.karing,
+    );
+    final rule = route.rules.last as Map;
+    expect(rule['outbound'], kOutboundTagUrltest);
+    expect(route.warnings.join(), contains('removed-node'));
+  });
+
   test('outbounds with no usable node is an error, not a fake config', () {
     final result = SingboxConfigBuilder.outbounds(
       '',

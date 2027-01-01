@@ -15,6 +15,8 @@
 //   failure this fork exists to fix.
 // * urltest probes a real site, not only generate_204: a node that can
 //   reach gstatic but not real sites must not look "available".
+import 'dart:convert';
+
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
 import 'package:karing/app/utils/singbox_dns.dart';
@@ -329,6 +331,21 @@ class SingboxConfigBuilder {
     };
   }
 
+  /// Deep equality for config maps (key order independent enough for
+  /// our generated maps: same construction path, same order).
+  static bool _sameConfig(dynamic a, dynamic b) =>
+      jsonEncode(a) == jsonEncode(b);
+
+  /// First free tag derived from [base] given [taken]: base, base-2, ...
+  static String _freeTag(String base, Set<String> taken) {
+    if (!taken.contains(base)) return base;
+    var suffix = 2;
+    while (taken.contains('$base-$suffix')) {
+      suffix++;
+    }
+    return '$base-$suffix';
+  }
+
   /// DNS section. [proxyDetourTag] is the outbound proxy-DNS traffic is
   /// sent through (defaults to route final); [proxyDnsUrls] overrides the
   /// configured proxy DNS list when given.
@@ -365,13 +382,59 @@ class SingboxConfigBuilder {
       final dns = SingboxDNS()
         ..strategy = settings.ipStrategy
         ..finalServer = 'dns-proxy';
-      dns.servers.addAll(
+      // The three groups are parsed independently, and the default
+      // lists overlap (e.g. udp://223.6.6.6 is in resolver, direct
+      // AND outbound lists for CN), so the same derived tag can be
+      // produced by several groups. Official sing-box refuses to
+      // start on duplicate DNS server tags, so merge here: identical
+      // config under one tag collapses to one server; a different
+      // config under a taken tag is renamed (never silently dropped,
+      // and group primary tags dns-resolver/dns-direct/dns-proxy —
+      // the ones rules/final refer to — always keep their name).
+      final indexByTag = <String, int>{};
+      void addServer(Map<String, dynamic> server, {bool primary = false}) {
+        final tag = server['tag']?.toString() ?? '';
+        if (tag.isEmpty) return;
+        final existingIndex = indexByTag[tag];
+        if (existingIndex == null) {
+          indexByTag[tag] = dns.servers.length;
+          dns.servers.add(server);
+          return;
+        }
+        final existing = dns.servers[existingIndex] as Map<String, dynamic>;
+        if (_sameConfig(existing, server)) return; // identical: merge
+        if (primary) {
+          // A fallback extra squatted on a primary tag: rename the
+          // extra, the primary keeps the referenced name.
+          final renamed = _freeTag(tag, indexByTag.keys.toSet());
+          existing['tag'] = renamed;
+          indexByTag[renamed] = existingIndex;
+          indexByTag[tag] = dns.servers.length;
+          dns.servers.add(server);
+          return;
+        }
+        final renamed = _freeTag(tag, indexByTag.keys.toSet());
+        server['tag'] = renamed;
+        indexByTag[renamed] = dns.servers.length;
+        dns.servers.add(server);
+      }
+
+      void addGroup(List<dynamic> group) {
+        for (var i = 0; i < group.length; i++) {
+          addServer(
+            Map<String, dynamic>.from(group[i] as Map),
+            primary: i == 0,
+          );
+        }
+      }
+
+      addGroup(
         parseGroup(settings.resolverDns, resolverTag, kOutboundTagDirect),
       );
-      dns.servers.addAll(
+      addGroup(
         parseGroup(settings.directDns, 'dns-direct', kOutboundTagDirect),
       );
-      dns.servers.addAll(
+      addGroup(
         parseGroup(
           proxyDnsUrls ?? settings.proxyDns,
           'dns-proxy',
@@ -379,12 +442,12 @@ class SingboxConfigBuilder {
         ),
       );
       if (settings.dnsProxyResolveMode == 'fakeip') {
-        dns.servers.add({
+        addServer({
           'type': 'fakeip',
           'tag': 'dns-fakeip',
           'inet4_range': '198.18.0.0/15',
           'inet6_range': 'fc00::/18',
-        });
+        }, primary: true);
         dns.rules.add({
           'query_type': ['A', 'AAAA'],
           'server': 'dns-fakeip',
@@ -395,6 +458,23 @@ class SingboxConfigBuilder {
       dns.rules.insert(0, {'outbound': 'any', 'server': resolverTag});
       if (settings.dnsProxyResolveMode == 'direct') {
         dns.finalServer = 'dns-direct';
+      }
+      // Every referenced DNS server tag must exist, or the core
+      // refuses to start; fail here with a readable reason instead.
+      final serverTags = indexByTag.keys.toSet();
+      final referenced = <String>{
+        dns.finalServer,
+        for (final rule in dns.rules)
+          if (rule is Map && rule['server'] != null) rule['server'].toString(),
+        for (final server in dns.servers)
+          if (server is Map && server['domain_resolver'] is Map)
+            (server['domain_resolver'] as Map)['server'].toString(),
+      };
+      final missing = referenced.difference(serverTags);
+      if (missing.isNotEmpty) {
+        return ReturnResult(
+          error: ReturnResultError('DNS 配置引用了不存在的服务器: ${missing.join(', ')}'),
+        );
       }
       return ReturnResult(data: dns);
     } on ReturnResultError catch (e) {
@@ -456,6 +536,20 @@ class SingboxConfigBuilder {
     SingboxExportType type,
   ) {
     final byTag = <String, Map<String, dynamic>>{};
+    // Original tag -> emitted tags. Subscriptions can carry duplicate
+    // node names, and a node can even be named like a built-in
+    // (direct/block/urltest). Official sing-box rejects duplicate
+    // outbound tags, and silently overwriting would drop a node, so
+    // identical duplicates merge and different ones are renamed
+    // (tag-2, ...); group membership expands to all variants.
+    final variants = <String, List<String>>{};
+    final reservedTags = <String>{
+      kOutboundTagUrltest,
+      kOutboundTagDirect,
+      kOutboundTagBlock,
+      for (final remark in settings.customUrltests.keys)
+        '$kOutboundTagUrltest-$remark',
+    };
     void addOutbound(dynamic o) {
       if (o is Map) {
         final map = Map<String, dynamic>.from(o);
@@ -463,9 +557,21 @@ class SingboxConfigBuilder {
         final t = map['type']?.toString() ?? '';
         if (tag.isEmpty) return;
         if (t == 'urltest' || t == 'selector') return; // rebuilt below
-        byTag[tag] = map;
+        final existing = byTag[tag];
+        if (existing != null && _sameConfig(existing, map)) return;
+        var emittedTag = tag;
+        if (existing != null || reservedTags.contains(tag)) {
+          emittedTag = _freeTag(tag, {...byTag.keys, ...reservedTags});
+          map['tag'] = emittedTag;
+        }
+        byTag[emittedTag] = map;
+        (variants[tag] ??= []).add(emittedTag);
       }
     }
+
+    List<String> expandTags(Iterable<String> tags) => [
+      for (final tag in tags) ...(variants[tag] ?? [tag]),
+    ];
 
     for (final o in allOutbounds) {
       addOutbound(o);
@@ -500,9 +606,10 @@ class SingboxConfigBuilder {
     };
 
     final result = <dynamic>[];
+    final selectedExpanded = expandTags(selectOutboundTags).toSet();
     final mainMembers = selectOutboundTags.isEmpty
         ? nodeTags
-        : nodeTags.where(selectOutboundTags.contains).toList();
+        : nodeTags.where(selectedExpanded.contains).toList();
     result.add(
       urltestGroup(
         kOutboundTagUrltest,
@@ -510,7 +617,7 @@ class SingboxConfigBuilder {
       ),
     );
     settings.customUrltests.forEach((remark, members) {
-      final valid = members.where(byTag.containsKey).toList();
+      final valid = expandTags(members).where(byTag.containsKey).toList();
       if (valid.isNotEmpty && remark != kOutboundTagUrltest) {
         result.add(urltestGroup('$kOutboundTagUrltest-$remark', valid));
       }
@@ -524,9 +631,33 @@ class SingboxConfigBuilder {
   /// returns them as the endpoints list.
   static List<dynamic> endpoints(List<dynamic> outbounds) {
     final result = <dynamic>[];
+    // Endpoints share the tag namespace with outbounds in the core;
+    // outbounds() already emits unique tags, but dedupe here too so a
+    // standalone caller cannot produce a config the core rejects.
+    final remainingTags = <String>{
+      for (final o in outbounds)
+        if (o is Map &&
+            o['type'] != 'wireguard' &&
+            o['type'] != 'tailscale' &&
+            o['tag'] != null)
+          o['tag'].toString(),
+    };
+    final byTag = <String, Map<String, dynamic>>{};
     outbounds.removeWhere((o) {
       if (o is Map && (o['type'] == 'wireguard' || o['type'] == 'tailscale')) {
-        result.add(o);
+        final map = Map<String, dynamic>.from(o);
+        final tag = map['tag']?.toString() ?? '';
+        if (tag.isNotEmpty) {
+          final existing = byTag[tag];
+          if (existing != null && _sameConfig(existing, map)) {
+            return true; // identical duplicate: merge
+          }
+          if (existing != null || remainingTags.contains(tag)) {
+            map['tag'] = _freeTag(tag, {...byTag.keys, ...remainingTags});
+          }
+          byTag[map['tag'].toString()] = map;
+        }
+        result.add(map);
         return true;
       }
       return false;
@@ -582,7 +713,27 @@ class SingboxConfigBuilder {
       'geoip': geoipDir.isNotEmpty ? geoipDir : settings.geoipDir,
       'acl': aclDir.isNotEmpty ? aclDir : settings.aclDir,
     };
-    final definedRuleSets = <String>{};
+    // Rule-set definitions by emitted tag. A built-in, a remote URL
+    // and a subscription definition can all derive the same tag with
+    // different content; the core rejects duplicate tags and a rule
+    // must reference the definition it meant, so identical
+    // definitions merge and different ones are renamed.
+    final ruleSetDefsByTag = <String, Map<String, dynamic>>{};
+    String registerRuleSet(Map<String, dynamic> definition) {
+      final tag = definition['tag'].toString();
+      final existing = ruleSetDefsByTag[tag];
+      if (existing == null) {
+        ruleSetDefsByTag[tag] = definition;
+        route.ruleSet.add(definition);
+        return tag;
+      }
+      if (_sameConfig(existing, definition)) return tag;
+      final renamed = _freeTag(tag, ruleSetDefsByTag.keys.toSet());
+      definition['tag'] = renamed;
+      ruleSetDefsByTag[renamed] = definition;
+      route.ruleSet.add(definition);
+      return renamed;
+    }
 
     String outboundTagFor(ProxyConfig pc) {
       if (pc.groupid == kOutboundTypeUrltest &&
@@ -594,13 +745,48 @@ class SingboxConfigBuilder {
       return route.finalOutbound;
     }
 
+    // A rule (or route.final) referencing an outbound that is not in
+    // the config makes the core refuse to start. Diversion entries
+    // can point at nodes/groups that were since removed or emptied,
+    // so validate against what outbounds() will emit and fall back
+    // to the final outbound with a warning instead of emitting a
+    // dangling reference.
+    final knownOutboundTags = <String>{
+      kOutboundTagUrltest,
+      kOutboundTagDirect,
+      kOutboundTagBlock,
+      for (final remark in settings.customUrltests.keys)
+        '$kOutboundTagUrltest-$remark',
+      for (final o in allOutbounds)
+        if (o is Map && o['tag'] != null) o['tag'].toString(),
+    };
+    String resolveOutboundTag(String tag, String context) {
+      if (knownOutboundTags.contains(tag)) return tag;
+      route.warnings.add(
+        '$context references unknown outbound "$tag", '
+        'falling back to ${route.finalOutbound}',
+      );
+      return route.finalOutbound;
+    }
+
+    if (!knownOutboundTags.contains(route.finalOutbound)) {
+      route.warnings.add(
+        'route.final references unknown outbound '
+        '"${route.finalOutbound}", falling back to $kOutboundTagUrltest',
+      );
+      route.finalOutbound = kOutboundTagUrltest;
+    }
+
     for (final group in diversionGroups) {
       final rules = group.item1;
       final isFinalGroup = rules.groupid == 'final';
       if (isFinalGroup) {
         // The "final" diversion entry chooses route.final; it is not a
         // match rule. Only an explicit user choice may make it direct.
-        route.finalOutbound = outboundTagFor(group.item2);
+        route.finalOutbound = resolveOutboundTag(
+          outboundTagFor(group.item2),
+          'final diversion group',
+        );
         continue;
       }
       final rule = <String, dynamic>{};
@@ -671,16 +857,14 @@ class SingboxConfigBuilder {
           );
           return;
         }
-        final tag = '$kind-$name';
-        if (definedRuleSets.add(tag)) {
-          route.ruleSet.add({
+        addRuleSetTag(
+          registerRuleSet({
             'type': 'local',
-            'tag': tag,
+            'tag': '$kind-$name',
             'format': 'binary',
             'path': filePath,
-          });
-        }
-        addRuleSetTag(tag);
+          }),
+        );
       }
 
       for (final entry in rules.ruleSetBuildIn) {
@@ -709,27 +893,18 @@ class SingboxConfigBuilder {
             );
             continue;
           }
-          var tag = derived;
-          var suffix = 2;
-          // Same tag from a different URL gets a suffixed definition;
-          // the same URL referenced twice shares one.
-          while (definedRuleSets.contains(tag) &&
-              !route.ruleSet.any(
-                (d) => d is Map && d['tag'] == tag && d['url'] == entry,
-              )) {
-            tag = '$derived-${suffix++}';
-          }
-          if (definedRuleSets.add(tag)) {
-            route.ruleSet.add({
+          // Same URL referenced twice shares one definition; a
+          // different definition deriving the same tag is renamed.
+          addRuleSetTag(
+            registerRuleSet({
               'type': 'remote',
-              'tag': tag,
+              'tag': derived,
               'format': entry.toLowerCase().contains('.json')
                   ? 'source'
                   : 'binary',
               'url': entry,
-            });
-          }
-          addRuleSetTag(tag);
+            }),
+          );
           continue;
         }
         final sep = entry.indexOf(':');
@@ -769,8 +944,8 @@ class SingboxConfigBuilder {
             continue;
           }
         }
-        if (definedRuleSets.add(entry)) {
-          route.ruleSet.add({
+        addRuleSetTag(
+          registerRuleSet({
             'type': type,
             'tag': entry,
             'format': definition['format']?.toString() ?? 'binary',
@@ -780,13 +955,15 @@ class SingboxConfigBuilder {
               'download_detour': definition['download_detour'],
             if (definition['update_interval'] != null)
               'update_interval': definition['update_interval'],
-          });
-        }
-        addRuleSetTag(entry);
+          }),
+        );
       }
       if (ruleSetTags.isNotEmpty) rule['rule_set'] = ruleSetTags;
       if (rule.isEmpty) continue;
-      final outbound = outboundTagFor(group.item2);
+      final outbound = resolveOutboundTag(
+        outboundTagFor(group.item2),
+        'diversion group "${rules.name}"',
+      );
       // Modified-core rules invert individual fields; official sing-box
       // inverts a whole (sub-)rule. A logical AND of sub-rules expresses
       // the same thing without dropping the inversion silently.
