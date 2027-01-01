@@ -506,7 +506,7 @@ class ConnectionValidator {
       attempts: attempts,
       message:
           '[${category.label}] 真实站点 ${request.targetUrl} 打不开，'
-          '未显示已连接。$modeHint${perCandidate.join('；')}',
+          '未验证通过。$modeHint${perCandidate.join('；')}',
     );
   }
 

@@ -1079,6 +1079,77 @@ class ProxyConfUtils {
     return tls;
   }
 
+  /// Normalize a parsed node's tls+transport pair for CF-style
+  /// vless/vmess/trojan ws nodes (the "电信优选" shape: server is a
+  /// preferred domain, the real worker domain rides in SNI / WS Host).
+  ///
+  /// Panels and share links routinely carry only ONE of SNI and WS
+  /// Host; mihomo/xray fall back to the other, sing-box does not —
+  /// it would use the preferred server domain as SNI and every node
+  /// fails the TLS/WS handshake. Fill each from the other.
+  ///
+  /// Also: a ws/httpupgrade transport cannot run over an h2 ALPN
+  /// (the upgrade needs HTTP/1.1), and panels encode ws early data
+  /// as `?ed=2048` inside the path, which sing-box wants as
+  /// max_early_data with a clean path.
+  static void _normalizeTransportTls(Map<String, dynamic> raw) {
+    final transport = raw['transport'];
+    if (transport is! Map) return;
+    final type = transport['type']?.toString() ?? '';
+    if (type != 'ws' && type != 'httpupgrade') return;
+
+    // path "?ed=2048" -> max_early_data, strip the query.
+    final path = transport['path']?.toString() ?? '';
+    final queryIndex = path.indexOf('?');
+    if (queryIndex >= 0) {
+      final query = Uri.splitQueryString(path.substring(queryIndex + 1));
+      transport['path'] = path.substring(0, queryIndex);
+      final ed = int.tryParse(query['ed'] ?? '');
+      if (ed != null && ed > 0 && transport['max_early_data'] == null) {
+        transport['max_early_data'] = ed;
+        transport['early_data_header_name'] ??= 'Sec-WebSocket-Protocol';
+      }
+    }
+
+    final headers = transport['headers'];
+    String host = '';
+    if (headers is Map) {
+      host = (headers['Host'] ?? headers['host'] ?? '').toString().trim();
+    }
+    if (host.isEmpty) host = (transport['host'] ?? '').toString().trim();
+
+    final tls = raw['tls'];
+    if (tls is Map) {
+      var serverName = (tls['server_name'] ?? '').toString().trim();
+      if (serverName.isEmpty && host.isNotEmpty) {
+        tls['server_name'] = host;
+        serverName = host;
+      }
+      if (host.isEmpty && serverName.isNotEmpty) {
+        if (type == 'ws') {
+          final newHeaders = <String, dynamic>{
+            if (headers is Map)
+              for (final e in headers.entries) e.key.toString(): e.value,
+            'Host': serverName,
+          };
+          transport['headers'] = newHeaders;
+        } else {
+          transport['host'] = serverName;
+        }
+      }
+      // WS upgrade is HTTP/1.1 only; an h2 ALPN offer makes CF-style
+      // endpoints negotiate h2 and the upgrade then fails.
+      final alpn = tls['alpn'];
+      if (alpn is List && alpn.isNotEmpty) {
+        final filtered = alpn
+            .map((e) => e.toString())
+            .where((e) => e != 'h2')
+            .toList();
+        tls['alpn'] = filtered.isEmpty ? ['http/1.1'] : filtered;
+      }
+    }
+  }
+
   /// Build the sing-box transport block from link parameters
   /// (type=ws/grpc/httpupgrade/http/quic, host/path/serviceName...).
   static Map<String, dynamic>? _transportFromParams(Map<String, String> q) {
@@ -1186,6 +1257,7 @@ class ProxyConfUtils {
     }
     final transport = _transportFromParams(q);
     if (transport != null) raw['transport'] = transport;
+    _normalizeTransportTls(raw);
     return raw;
   }
 
@@ -1229,6 +1301,7 @@ class ProxyConfUtils {
     }
     final transport = _transportFromParams(q);
     if (transport != null) raw['transport'] = transport;
+    _normalizeTransportTls(raw);
     return raw;
   }
 
@@ -1250,6 +1323,7 @@ class ProxyConfUtils {
     };
     final transport = _transportFromParams(q);
     if (transport != null) raw['transport'] = transport;
+    _normalizeTransportTls(raw);
     return raw;
   }
 
@@ -1847,6 +1921,9 @@ class ProxyConfUtils {
       if (v != null && v.toString().isNotEmpty) raw[to] = v;
     }
 
+    bool clashBool(dynamic v) =>
+        v == true || v?.toString().toLowerCase() == 'true';
+
     switch (type) {
       case 'shadowsocks':
         copy('cipher', 'method');
@@ -1868,6 +1945,20 @@ class ProxyConfUtils {
         copy('uuid', 'uuid');
         copy('flow', 'flow');
         copy('packet-encoding', 'packet_encoding');
+        // Post-quantum vless encryption (mlkem768x25519plus...) is a
+        // modified-core feature; official sing-box has no such field.
+        // Dropping it silently would import a node that can never
+        // handshake, so fail loudly like the link parser does.
+        final encryption = p['encryption']?.toString() ?? '';
+        if (encryption.isNotEmpty && encryption != 'none') {
+          throw FormatException(
+            'Clash vless 节点 "$name" 的 encryption "$encryption" '
+            '官方 sing-box 核心不支持，已明确报错而不是假装可用。',
+          );
+        }
+        if (p['udp'] != null && !clashBool(p['udp'])) {
+          raw['network'] = 'tcp';
+        }
         break;
       case 'trojan':
       case 'anytls':
@@ -1931,7 +2022,7 @@ class ProxyConfUtils {
     // TLS / reality.
     final realityOpts = _asStringMap(p['reality-opts']);
     final tlsEnabled =
-        p['tls'] == true ||
+        clashBool(p['tls']) ||
         realityOpts.isNotEmpty ||
         type == 'trojan' ||
         type == 'anytls' ||
@@ -1944,7 +2035,7 @@ class ProxyConfUtils {
       if (sni != null && sni.toString().isNotEmpty) {
         tls['server_name'] = sni.toString();
       }
-      if (p['skip-cert-verify'] == true) tls['insecure'] = true;
+      if (clashBool(p['skip-cert-verify'])) tls['insecure'] = true;
       final alpn = p['alpn'];
       if (alpn is List && alpn.isNotEmpty) {
         tls['alpn'] = alpn.map((e) => e.toString()).toList();
@@ -1962,6 +2053,14 @@ class ProxyConfUtils {
         };
         tls['utls'] ??= {'enabled': true, 'fingerprint': 'chrome'};
       }
+      final echOpts = _asStringMap(p['ech-opts']);
+      if (echOpts.isNotEmpty && clashBool(echOpts['enable'] ?? true)) {
+        final echConfig = echOpts['config']?.toString() ?? '';
+        tls['ech'] = {
+          'enabled': true,
+          if (echConfig.isNotEmpty) 'config': [echConfig],
+        };
+      }
       raw['tls'] = tls;
     }
     // Transport.
@@ -1969,15 +2068,24 @@ class ProxyConfUtils {
     if (network == 'ws') {
       final opts = _asStringMap(p['ws-opts']);
       final headers = _asStringMap(opts['headers']);
-      raw['transport'] = {
-        'type': 'ws',
-        'path': opts['path']?.toString() ?? '/',
-        if (headers.isNotEmpty) 'headers': headers,
-        if (_asInt(opts['max-early-data']) > 0)
-          'max_early_data': _asInt(opts['max-early-data']),
-        if ((opts['early-data-header-name']?.toString() ?? '').isNotEmpty)
-          'early_data_header_name': opts['early-data-header-name'],
-      };
+      if (clashBool(opts['v2ray-http-upgrade'])) {
+        raw['transport'] = {
+          'type': 'httpupgrade',
+          if ((headers['Host'] ?? headers['host'] ?? '').toString().isNotEmpty)
+            'host': (headers['Host'] ?? headers['host']).toString(),
+          'path': opts['path']?.toString() ?? '/',
+        };
+      } else {
+        raw['transport'] = {
+          'type': 'ws',
+          'path': opts['path']?.toString() ?? '/',
+          if (headers.isNotEmpty) 'headers': headers,
+          if (_asInt(opts['max-early-data']) > 0)
+            'max_early_data': _asInt(opts['max-early-data']),
+          if ((opts['early-data-header-name']?.toString() ?? '').isNotEmpty)
+            'early_data_header_name': opts['early-data-header-name'],
+        };
+      }
     } else if (network == 'grpc') {
       final opts = _asStringMap(p['grpc-opts']);
       raw['transport'] = {
@@ -2005,6 +2113,15 @@ class ProxyConfUtils {
     }
     final dialer = p['dialer-proxy']?.toString() ?? '';
     if (dialer.isNotEmpty) raw['detour'] = dialer;
+    // Dialer fields mihomo carries that official sing-box also has.
+    if (clashBool(p['tfo'])) raw['tcp_fast_open'] = true;
+    if (clashBool(p['mptcp'])) raw['tcp_multi_path'] = true;
+    final iface = p['interface-name']?.toString() ?? '';
+    if (iface.isNotEmpty) raw['bind_interface'] = iface;
+    if (_asInt(p['routing-mark']) > 0) {
+      raw['routing_mark'] = _asInt(p['routing-mark']);
+    }
+    _normalizeTransportTls(raw);
     return raw;
   }
 

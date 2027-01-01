@@ -166,6 +166,11 @@ class VpnServicePlugin :
             )
             "setExcludeFromRecents" -> result.success(null)
             "clashiApiConnections" -> result.success("")
+            "getCoreLogTail" -> result.success(
+                VpnServiceImpl.getCoreLogTail(
+                    call.argument<Int>("maxLines") ?: 40,
+                ),
+            )
             else -> result.notImplemented()
         }
     }

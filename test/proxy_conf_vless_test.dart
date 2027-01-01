@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:karing/app/utils/auto_conf_utils.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
+import 'package:karing/app/utils/singbox_config_builder.dart';
 import 'package:karing/app/utils/singbox_json_utils.dart';
 
 const _uuid = '11111111-2222-3333-4444-555555555555';
@@ -43,7 +44,10 @@ void main() {
       expect(node.tag, 'WS Node');
       expect(node.serverport, 8443);
       final tls = node.raw['tls'] as Map;
-      expect(tls['alpn'], ['h2', 'http/1.1']);
+      // ws upgrade is HTTP/1.1 only: h2 is stripped from ALPN even
+      // when the link advertises it (CF endpoints would otherwise
+      // negotiate h2 and the upgrade fails).
+      expect(tls['alpn'], ['http/1.1']);
       final transport = node.raw['transport'] as Map;
       expect(transport['type'], 'ws');
       expect(transport['path'], '/ws-path');
@@ -297,6 +301,142 @@ rules:
       );
       expect(error, isNotNull);
       expect(item.servers, isEmpty);
+    });
+  });
+
+  group('CF-style ws nodes: SNI/Host/ALPN normalization', () {
+    test('clash ws without servername: SNI falls back to WS Host, '
+        'h2 ALPN stripped, ?ed= extracted', () {
+      const yaml =
+          '''
+proxies:
+  - name: CF WS
+    type: vless
+    server: preferred.example.net
+    port: 443
+    uuid: $_uuid
+    tls: true
+    alpn: [h2, http/1.1]
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "/ws-path?ed=2048"
+      headers:
+        Host: worker.example.com
+''';
+      final node = ProxyConfUtils.parseContent(yaml).servers.single;
+      final tls = node.raw['tls'] as Map;
+      expect(tls['server_name'], 'worker.example.com');
+      expect(tls['alpn'], ['http/1.1']);
+      final transport = node.raw['transport'] as Map;
+      expect(transport['type'], 'ws');
+      expect(transport['path'], '/ws-path');
+      expect(transport['max_early_data'], 2048);
+      expect((transport['headers'] as Map)['Host'], 'worker.example.com');
+      // Full outbound generation keeps every field.
+      final outbound =
+          SingboxConfigBuilder.buildOutbound(node) as Map<String, dynamic>;
+      expect(outbound['server'], 'preferred.example.net');
+      expect((outbound['tls'] as Map)['server_name'], 'worker.example.com');
+      expect(
+        ((outbound['transport'] as Map)['headers'] as Map)['Host'],
+        'worker.example.com',
+      );
+    });
+
+    test('clash ws without Host header: Host falls back to servername', () {
+      const yaml =
+          '''
+proxies:
+  - name: CF WS2
+    type: vless
+    server: preferred.example.net
+    port: 443
+    uuid: $_uuid
+    tls: true
+    servername: worker.example.com
+    network: ws
+    ws-opts:
+      path: /ws
+''';
+      final node = ProxyConfUtils.parseContent(yaml).servers.single;
+      final transport = node.raw['transport'] as Map;
+      expect((transport['headers'] as Map)['Host'], 'worker.example.com');
+    });
+
+    test('vless link host without sni: SNI falls back to host', () {
+      final node = ProxyConfUtils.parseShareLink(
+        'vless://$_uuid@preferred.example.net:443?security=tls&type=ws'
+        '&host=worker.example.com&path=%2Fws%3Fed%3D2048&alpn=h2#CF',
+      );
+      final tls = node.raw['tls'] as Map;
+      expect(tls['server_name'], 'worker.example.com');
+      expect(tls['alpn'], ['http/1.1']);
+      final transport = node.raw['transport'] as Map;
+      expect(transport['path'], '/ws');
+      expect(transport['max_early_data'], 2048);
+    });
+
+    test('clash reality + grpc fields round-trip to outbound', () {
+      const yaml =
+          '''
+proxies:
+  - name: Reality GRPC
+    type: vless
+    server: reality.example.com
+    port: 443
+    uuid: $_uuid
+    flow: xtls-rprx-vision
+    tls: true
+    servername: www.example.com
+    client-fingerprint: chrome
+    skip-cert-verify: true
+    reality-opts:
+      public-key: TESTPUBLICKEY0123456789abcdef
+      short-id: ab12
+    network: grpc
+    grpc-opts:
+      grpc-service-name: GunService
+''';
+      final node = ProxyConfUtils.parseContent(yaml).servers.single;
+      final outbound =
+          SingboxConfigBuilder.buildOutbound(node) as Map<String, dynamic>;
+      expect(outbound['flow'], 'xtls-rprx-vision');
+      final tls = outbound['tls'] as Map;
+      expect(tls['server_name'], 'www.example.com');
+      expect(tls['insecure'], true);
+      expect(
+        (tls['reality'] as Map)['public_key'],
+        'TESTPUBLICKEY0123456789abcdef',
+      );
+      expect((tls['reality'] as Map)['short_id'], 'ab12');
+      expect((tls['utls'] as Map)['fingerprint'], 'chrome');
+      final transport = outbound['transport'] as Map;
+      expect(transport['type'], 'grpc');
+      expect(transport['service_name'], 'GunService');
+    });
+
+    test('clash vless mlkem encryption is explicit, not dropped', () {
+      const yaml =
+          '''
+proxies:
+  - name: PQ Node
+    type: vless
+    server: pq.example.com
+    port: 443
+    uuid: $_uuid
+    encryption: mlkem768x25519plus.native.0rtt.example
+''';
+      expect(
+        () => ProxyConfUtils.parseContent(yaml),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('encryption'),
+          ),
+        ),
+      );
     });
   });
 }

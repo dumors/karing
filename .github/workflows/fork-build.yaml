@@ -99,6 +99,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-logs"
           (cd "$RUNNER_TEMP/sing-box" && go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$RUNNER_TEMP/sing-box-cli" ./cmd/sing-box)
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-core-start.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-core-start.txt"
+          SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-delay.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-delay.txt"
 
       - name: Restore release keystore (optional)
         shell: bash

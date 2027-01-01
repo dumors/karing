@@ -136,6 +136,12 @@ class VPNService {
     if (_validating && state == FlutterVpnServiceState.connected) {
       state = FlutterVpnServiceState.connecting;
     }
+    // Native only knows the core is up; it must not upgrade an
+    // unverified connection back to plain connected.
+    if (_state == FlutterVpnServiceState.connectedUnverified &&
+        state == FlutterVpnServiceState.connected) {
+      return;
+    }
     if (_state == state) return;
     _state = state;
     for (final callback in List.of(onEventStateChanged)) {
@@ -155,6 +161,10 @@ class VPNService {
         state == FlutterVpnServiceState.connecting) {
       return _state;
     }
+    if (_state == FlutterVpnServiceState.connectedUnverified &&
+        state == FlutterVpnServiceState.connected) {
+      return _state;
+    }
     // The skeleton native side reports invalid; only trust a real
     // connected/connecting report, and keep our own disconnected state
     // when we have never started.
@@ -165,8 +175,12 @@ class VPNService {
     return _state;
   }
 
+  /// Core/TUN running (verified or not). Callers that need proof
+  /// sites open must check state == connected specifically.
   static Future<bool> getStarted() async {
-    return await getState() == FlutterVpnServiceState.connected;
+    final state = await getState();
+    return state == FlutterVpnServiceState.connected ||
+        state == FlutterVpnServiceState.connectedUnverified;
   }
 
   static Future<bool> getTunMode() async {
@@ -440,7 +454,14 @@ class VPNService {
     s.mixedForwardPort = setting.proxy.mixedForwardPort;
     s.controlPort = setting.proxy.controlPort;
     s.clashSecret = secret;
-    s.logLevel = setting.dev.logLevel;
+    // At least info: validation failures surface the core log tail,
+    // and dial/DNS errors are not emitted at error level reliably.
+    s.logLevel =
+        setting.dev.logLevel == 'error' ||
+            setting.dev.logLevel == 'fatal' ||
+            setting.dev.logLevel == 'panic'
+        ? 'info'
+        : setting.dev.logLevel;
     s.tunAddress = setting.tun.getAddress(setting.ipStrategy);
     s.tunMtu = setting.tun.mtu;
     s.tunStack = setting.tun.stack;
@@ -843,6 +864,26 @@ class VPNService {
     return null;
   }
 
+  /// Core log tail (dial/DNS reasons) formatted for the failure
+  /// message. Empty when the native side has no log.
+  static Future<String> _coreLogTailForFailure() async {
+    try {
+      final tail = await FlutterVpnService.getCoreLogTail(maxLines: 30);
+      final lines = tail
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      if (lines.isEmpty) return '';
+      final shown = lines.length > 12
+          ? lines.sublist(lines.length - 12)
+          : lines;
+      return '\n核心日志（最近 ${shown.length} 行）：\n${shown.join('\n')}';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// Run real-site validation after the core reports started. Only a
   /// pass may set state connected; failure stops the core and returns
   /// the classified reason.
@@ -874,12 +915,25 @@ class VPNService {
         _setState(FlutterVpnServiceState.connected);
         return null;
       }
-      // Never leave a core running behind a disconnected UI, and
-      // never show connected for a path that cannot open real sites.
       _validating = false;
-      await FlutterVpnService.stop();
-      _setState(FlutterVpnServiceState.disconnected);
-      return ReturnResultError(outcome.message);
+      final logTail = await _coreLogTailForFailure();
+      if (outcome.category == ConnectionFailureCategory.coreNotRunning) {
+        await FlutterVpnService.stop();
+        _setState(FlutterVpnServiceState.disconnected);
+        return ReturnResultError('${outcome.message}$logTail');
+      }
+      // Probe failure is not proof traffic cannot flow (the probe
+      // target may be exit-blocked, or the probe path itself may be
+      // broken), and stopping the core leaves the user with nothing
+      // to try. Keep the core running but NEVER as plain connected:
+      // distinct unverified state, reason + core log shown, user can
+      // try real browsing or tap disconnect.
+      _setState(FlutterVpnServiceState.connectedUnverified);
+      return ReturnResultError(
+        '${outcome.message}\n'
+        '核心保持运行但未验证通过（状态显示为未验证，不是已连接）：'
+        '可以试开网站，或点开关断开。$logTail',
+      );
     } finally {
       _validating = false;
     }

@@ -171,6 +171,23 @@ class FlutterVpnService {
     return _invokeError('hideDockIcon', {'hide': hide});
   }
 
+  /// Last [maxLines] core log lines captured by the native side
+  /// (dial/DNS errors included), or '' when unavailable. Used to put
+  /// the core's own reason into validation-failure messages instead
+  /// of clash_api's generic "An error occurred in the delay test".
+  static Future<String> getCoreLogTail({int maxLines = 40}) async {
+    try {
+      return await _channel.invokeMethod<String>('getCoreLogTail', {
+            'maxLines': maxLines,
+          }) ??
+          '';
+    } on MissingPluginException {
+      return '';
+    } on PlatformException {
+      return '';
+    }
+  }
+
   /// Connections JSON from the core, or an empty string when the native
   /// side / core is not available. Callers already tolerate empty.
   static Future<String> clashiApiConnections(bool onlyActive) async {

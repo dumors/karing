@@ -186,27 +186,35 @@ void main() {
     },
   );
 
-  test('manual node failure: no switch, classified, core stopped', () async {
-    await setServer(node('node-a', '100'));
-    scriptProbe({
-      'node-a': ProbeResult.failure(
-        'node-a',
-        '',
-        'lookup www.youtube.com: no such host',
-      ),
-      'node-b': ProbeResult.success('node-b', '', 100),
-    });
+  test(
+    'manual node failure: no switch, classified, unverified not stopped',
+    () async {
+      await setServer(node('node-a', '100'));
+      scriptProbe({
+        'node-a': ProbeResult.failure(
+          'node-a',
+          '',
+          'lookup www.youtube.com: no such host',
+        ),
+        'node-b': ProbeResult.success('node-b', '', 100),
+      });
 
-    final error = await VPNService.start(const Duration(seconds: 5));
+      final error = await VPNService.start(const Duration(seconds: 5));
 
-    expect(error, isNotNull);
-    expect(error!.message, contains('DNS'));
-    expect(error.message, contains('未擅自换节点'));
-    expect(await VPNService.getState(), FlutterVpnServiceState.disconnected);
-    expect(nativeCalls, contains('stop'));
-    expect(nativeCalls, isNot(contains('reload')));
-    expect(states, isNot(contains(FlutterVpnServiceState.connected)));
-  });
+      expect(error, isNotNull);
+      expect(error!.message, contains('DNS'));
+      expect(error.message, contains('未擅自换节点'));
+      expect(error.message, contains('未验证通过'));
+      // Core keeps running but never as plain connected.
+      expect(
+        await VPNService.getState(),
+        FlutterVpnServiceState.connectedUnverified,
+      );
+      expect(nativeCalls, isNot(contains('stop')));
+      expect(nativeCalls, isNot(contains('reload')));
+      expect(states, isNot(contains(FlutterVpnServiceState.connected)));
+    },
+  );
 
   test('auto all fail: classified error, never connected', () async {
     await setServer(urltestSelection());
@@ -220,8 +228,11 @@ void main() {
 
     expect(error, isNotNull);
     expect(error!.message, contains('连接超时'));
-    expect(await VPNService.getState(), FlutterVpnServiceState.disconnected);
-    expect(nativeCalls, contains('stop'));
+    expect(
+      await VPNService.getState(),
+      FlutterVpnServiceState.connectedUnverified,
+    );
+    expect(nativeCalls, isNot(contains('stop')));
     expect(states, isNot(contains(FlutterVpnServiceState.connected)));
   });
 
@@ -259,7 +270,10 @@ void main() {
     });
     final error = await VPNService.reload(const Duration(seconds: 5));
     expect(error, isNotNull);
-    expect(await VPNService.getState(), FlutterVpnServiceState.disconnected);
+    expect(
+      await VPNService.getState(),
+      FlutterVpnServiceState.connectedUnverified,
+    );
   });
 
   test('setServer copies built-in .srs and references runtime path', () async {

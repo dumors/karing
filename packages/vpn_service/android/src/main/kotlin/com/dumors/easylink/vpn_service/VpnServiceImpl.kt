@@ -75,6 +75,29 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
         private val stateRef = AtomicReference(VpnState.DISCONNECTED)
         private val lastErrorRef = AtomicReference<String?>(null)
 
+        // Ring buffer of core log lines (writeDebugMessage). The
+        // clash_api delay endpoint only returns a generic error, so
+        // validation failures surface the core's own dial/DNS reason
+        // from here instead of leaving the user with "unknown".
+        private val coreLog = ArrayDeque<String>()
+        private const val CORE_LOG_MAX = 500
+
+        internal fun appendCoreLog(message: String) {
+            synchronized(coreLog) {
+                for (line in message.lineSequence()) {
+                    if (line.isBlank()) continue
+                    coreLog.addLast(line)
+                    while (coreLog.size > CORE_LOG_MAX) coreLog.removeFirst()
+                }
+            }
+        }
+
+        @JvmStatic
+        fun getCoreLogTail(maxLines: Int): String = synchronized(coreLog) {
+            coreLog.takeLast(maxLines.coerceIn(1, CORE_LOG_MAX))
+                .joinToString("\n")
+        }
+
         @JvmStatic
         fun getCurrentState(): VpnState = stateRef.get()
 
@@ -320,6 +343,7 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun writeDebugMessage(message: String) {
         android.util.Log.d("EasyLinkCore", message)
+        appendCoreLog(message)
     }
 
     override fun connectSSHAgent(): Int =

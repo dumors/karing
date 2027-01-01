@@ -1166,7 +1166,8 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     if (ServerManager.getUpdateDirty()) {
       ServerManager.setDirty(true);
     }
-    if (_state == FlutterVpnServiceState.connected) {
+    if (_state == FlutterVpnServiceState.connected ||
+        _state == FlutterVpnServiceState.connectedUnverified) {
       return await checkAndReload(from, disableShowAlertDialog: true);
     }
     if (_state == FlutterVpnServiceState.disconnected) {
@@ -1192,7 +1193,8 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
       _updateVpnStateLocalNotifications("stop");
       //checkError("onStateChanged");
     } else if (state == FlutterVpnServiceState.connecting) {
-    } else if (state == FlutterVpnServiceState.connected) {
+    } else if (state == FlutterVpnServiceState.connected ||
+        state == FlutterVpnServiceState.connectedUnverified) {
       if (!AppLifecycleStateNofity.isPaused()) {
         _connectToCurrent();
         _connectToService();
@@ -2248,6 +2250,7 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     var state = await VPNService.getState();
     if (state == FlutterVpnServiceState.connecting ||
         state == FlutterVpnServiceState.connected ||
+        state == FlutterVpnServiceState.connectedUnverified ||
         state == FlutterVpnServiceState.disconnecting ||
         state == FlutterVpnServiceState.reasserting) {
       if (!disableShowAlertDialog) {
@@ -2548,6 +2551,10 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
       stateTooltip = tcontext.meta.connecting;
     } else if (_state == FlutterVpnServiceState.connected) {
       stateTooltip = tcontext.meta.connected;
+    } else if (_state == FlutterVpnServiceState.connectedUnverified) {
+      // Core running, real-site validation did not pass: never label
+      // this plain "connected".
+      stateTooltip = "已连接（未验证通过）";
     } else {
       stateTooltip = tcontext.meta.disconnected;
     }
@@ -2751,6 +2758,10 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
                                 color:
                                     _state == FlutterVpnServiceState.connected
                                     ? Colors.green
+                                    : _state ==
+                                          FlutterVpnServiceState
+                                              .connectedUnverified
+                                    ? Colors.amber
                                     : Colors.red,
                                 backgroundColor: theme
                                     .colorScheme
