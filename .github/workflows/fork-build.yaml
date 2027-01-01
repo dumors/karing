@@ -63,6 +63,11 @@ jobs:
         env:
           LIBBOX_ABIS: android/arm64
           LIBBOX_WORK: ${{ runner.temp }}/sing-box
+          # gomobile linking libbox is memory-hungry; limit parallelism
+          # so the runner is not OOM-killed (runs were cancelled ~2min).
+          GOFLAGS: -p=2
+          GOMAXPROCS: '2'
+          GOMEMLIMIT: 6GiB
         run: bash tools/build-libbox.sh
 
       - name: Setup Flutter
