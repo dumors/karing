@@ -8,3 +8,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.dumors.easylink.vpn_service
+        pluginClass: VpnServicePlugin

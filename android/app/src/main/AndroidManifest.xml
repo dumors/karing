@@ -84,6 +84,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <!-- Accepts URIs that begin with YOUR_SCHEME://YOUR_HOST -->
+                <data android:scheme="easylink"/>
                 <data android:scheme="karing"/>
             </intent-filter>
             <intent-filter>
@@ -114,9 +115,9 @@
             android:name=".AutomationCommandReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.nebula.karing.action.CONNECT" />
-                <action android:name="com.nebula.karing.action.DISCONNECT" />
-                <action android:name="com.nebula.karing.action.RECONNECT" />
+                <action android:name="com.dumors.easylink.action.CONNECT" />
+                <action android:name="com.dumors.easylink.action.DISCONNECT" />
+                <action android:name="com.dumors.easylink.action.RECONNECT" />
             </intent-filter>
         </receiver>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileProvider" android:exported="false" android:grantUriPermissions="true" tools:replace="android:authorities">

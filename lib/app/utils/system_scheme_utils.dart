@@ -15,7 +15,20 @@ import 'package:path/path.dart' as path;
 class SystemSchemeUtils {
   SystemSchemeUtils._();
 
-  static String getKaringScheme() => 'karing';
+  static String getAppScheme() => 'easylink';
+
+  /// Legacy import scheme from subscription panels. Accepted on
+  /// input only; EasyLink never generates karing:// links.
+  static String getLegacyScheme() => 'karing';
+
+  static String getKaringScheme() => getAppScheme();
+
+  static bool isAppScheme(String? scheme) =>
+      scheme == getAppScheme() || scheme == getLegacyScheme();
+
+  static bool startsWithAppScheme(String value) =>
+      value.startsWith('${getAppScheme()}://') ||
+      value.startsWith('${getLegacyScheme()}://');
 
   static String getClashScheme() => 'clash';
 

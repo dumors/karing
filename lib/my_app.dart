@@ -113,9 +113,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     String schemeArg = widget.args.firstWhere((element) {
-      return element.trim().startsWith(
-            SystemSchemeUtils.getKaringSchemeWith(),
-          ) ||
+      return SystemSchemeUtils.startsWithAppScheme(element.trim()) ||
           element.trim().startsWith(SystemSchemeUtils.getClashSchemeWith()) ||
           element.trim().startsWith(SystemSchemeUtils.getSingboxSchemeWith());
     }, orElse: () => '');
@@ -164,9 +162,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         );
                         WidgetsBinding.instance.addPostFrameCallback((_) async {
                           final navigator = Navigator.maybeOf(context);
-                          if (name.startsWith(
-                                SystemSchemeUtils.getKaringSchemeWith(),
-                              ) &&
+                          if (SystemSchemeUtils.startsWithAppScheme(name) &&
                               context.mounted) {
                             await SchemeHandler.handle(context, name);
                           }

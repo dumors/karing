@@ -89,3 +89,10 @@ build_log.txt
 build_output.txt
 notary_log.json
 /tvos/Build
+
+# EasyLink: built core + local signing (never commit)
+/android/libbox/libbox.aar
+/android/libbox/libbox.aar.sha256
+android/key.properties
+*.jks
+*.keystore

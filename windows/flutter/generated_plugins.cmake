@@ -15,7 +15,6 @@ list(APPEND FLUTTER_PLUGIN_LIST
   sentry_flutter
   url_launcher_windows
   share_plus
-  vpn_service
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

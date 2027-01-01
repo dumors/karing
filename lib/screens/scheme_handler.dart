@@ -45,7 +45,7 @@ class SchemeHandler {
         final result = await _installConfig(context, uri);
         return Tuple2(result, false);
       }
-    } else if (uri.isScheme(SystemSchemeUtils.getKaringScheme())) {
+    } else if (SystemSchemeUtils.isAppScheme(uri.scheme)) {
       if (uri.host == AppSchemeActions.connectAction()) {
         if (VpnActionHandler.vpnConnect != null) {
           bool background = false;
@@ -117,7 +117,7 @@ class SchemeHandler {
     try {
       name = uri.queryParameters["name"];
       url = uri.queryParameters["url"];
-      if (uri.scheme == SystemSchemeUtils.getKaringScheme()) {
+      if (SystemSchemeUtils.isAppScheme(uri.scheme)) {
         ispId = uri.queryParameters["isp-id"];
         ispUser = uri.queryParameters["isp-user"];
       }

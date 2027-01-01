@@ -1,22 +1,33 @@
 // VPN orchestration: settings + subscriptions + diversion rules ->
-// official sing-box config file -> native vpn_service start/stop.
+// official sing-box config file -> native vpn_service start/stop ->
+// real-site validation.
 //
-// If the native side is not ready, start/reload return its explicit
-// error and the state stays disconnected/invalid. This layer never
-// reports "connected" on its own authority.
+// "Connected" means a real site (default YouTube, configurable via the
+// urlTest setting) was actually opened through the effective outbound
+// after the core started, probed via the official clash_api delay
+// endpoint (see connection_validator.dart for why that route). Auto
+// mode walks candidates and switches until one passes; a manually
+// picked node is never switched behind the user's back. Total failure
+// stops the core and returns a classified reason (DNS / timeout /
+// exit blocked / core not running / node unreachable). Native state
+// events reporting "connected" are suppressed while validation runs,
+// so the UI can never show fake green.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:karing/app/local_services/connection_validator.dart';
 import 'package:karing/app/modules/server_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/clash_api.dart';
+import 'package:karing/app/utils/log.dart';
+import 'package:karing/app/utils/path_utils.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
+import 'package:karing/app/utils/rule_set_files.dart';
 import 'package:karing/app/utils/singbox_config_builder.dart';
-import 'package:karing/app/utils/singbox_outbound.dart';
 import 'package:tuple/tuple.dart';
 import 'package:vpn_service/proxy_manager.dart';
 import 'package:vpn_service/vpn_service.dart';
@@ -48,6 +59,55 @@ class VPNService {
   static StreamSubscription<FlutterVpnServiceState>? _stateSubscription;
   static bool? _runAsAdminCache;
 
+  // --- Real-site validation state (set by setServer, used by
+  // start/reload) ---
+  static Set<String> _nodeTags = {};
+  static String _effectiveFinalTag = '';
+  static ProxyConfig? _lastCurrent;
+  static SingboxExportType _lastExportType = SingboxExportType.karing;
+  static String? _lastHost;
+  static String _lastSecret = '';
+  static String _lastSavePath = '';
+  static VPNServiceSetServerOptions? _lastOptions;
+  static bool _validating = false;
+  static int _generation = 0;
+
+  /// Outcome of the most recent post-connect validation, for UI /
+  /// diagnostics. Null until the first start/reload validates.
+  static ValidationOutcome? lastValidationOutcome;
+
+  // Test hooks (unit tests mock ClashApi / native channel through
+  // these instead of a live core). Production code leaves them null.
+  static RealSiteProbe? validationProbeOverride;
+  static Future<String?> Function(String finalTag)?
+  validationCurrentPickOverride;
+  static ValidationOptions? validationOptionsOverride;
+  static String? ruleSetBaseDirOverride;
+
+  /// Reset static state between unit tests.
+  static void resetForTest() {
+    _state = FlutterVpnServiceState.disconnected;
+    _current = ProxyConfig();
+    _currentServerForUrltest = CurrentServerForUrltest();
+    _configPath = '';
+    _tunMode = false;
+    _nodeTags = {};
+    _effectiveFinalTag = '';
+    _lastCurrent = null;
+    _lastHost = null;
+    _lastSecret = '';
+    _lastSavePath = '';
+    _lastOptions = null;
+    _validating = false;
+    _generation++;
+    lastValidationOutcome = null;
+    validationProbeOverride = null;
+    validationCurrentPickOverride = null;
+    validationOptionsOverride = null;
+    ruleSetBaseDirOverride = null;
+    onEventStateChanged.clear();
+  }
+
   static Future<void> preInit() async {
     // Nothing native to prepare yet; secret is generated in setServer.
   }
@@ -70,6 +130,12 @@ class VPNService {
   }
 
   static void _setState(FlutterVpnServiceState state) {
+    // While real-site validation runs, a native "connected" report
+    // only means the core process started — not that sites open.
+    // Keep showing connecting until validation passes.
+    if (_validating && state == FlutterVpnServiceState.connected) {
+      state = FlutterVpnServiceState.connecting;
+    }
     if (_state == state) return;
     _state = state;
     for (final callback in List.of(onEventStateChanged)) {
@@ -78,7 +144,17 @@ class VPNService {
   }
 
   static Future<FlutterVpnServiceState> getState() async {
+    // While real-site validation runs, our connecting state is the
+    // truth; a native "connected" only means the core process is up.
+    if (_validating) return FlutterVpnServiceState.connecting;
     final state = await FlutterVpnService.getState();
+    // Native lag: after validation passed we are connected even if
+    // the native side still reports connecting. A native
+    // disconnected/invalid report still wins (core died externally).
+    if (_state == FlutterVpnServiceState.connected &&
+        state == FlutterVpnServiceState.connecting) {
+      return _state;
+    }
     // The skeleton native side reports invalid; only trust a real
     // connected/connecting report, and keep our own disconnected state
     // when we have never started.
@@ -212,12 +288,38 @@ class VPNService {
     );
   }
 
+  /// Prepare runtime files: core config directory plus the local
+  /// built-in rule-set (.srs) files the current diversion rules need,
+  /// copied from bundled assets into the runtime rule-set directory
+  /// (the core cannot read Flutter assets / APK contents). Called
+  /// after clean-cache deletes the profile data dir; setServer also
+  /// ensures the files for its own diversion groups.
   static Future<void> prepareFiles() async {
     if (_configPath.isNotEmpty) {
       final dir = File(_configPath).parent;
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
+    }
+    try {
+      final baseDir = ruleSetBaseDirOverride ?? await PathUtils.ruleSetDir();
+      final diversion = ServerManager.getDiversionGroups();
+      final needed = <String>{};
+      if (diversion.error == null) {
+        for (final group in diversion.data!) {
+          needed.addAll(group.item1.ruleSetBuildIn);
+          needed.addAll(group.item1.ruleSet.where(RuleSetFiles.isBuiltInEntry));
+        }
+      }
+      final result = await RuleSetFiles.ensure(
+        needed: needed,
+        baseDir: baseDir,
+      );
+      for (final warning in result.warnings) {
+        Log.w('prepareFiles: $warning');
+      }
+    } catch (e) {
+      Log.w('prepareFiles rule-set preparation failed: $e');
     }
   }
 
@@ -326,8 +428,9 @@ class VPNService {
     String? host,
     String secret,
     String finalTag,
-    Map<String, List<String>> customUrltests,
-  ) {
+    Map<String, List<String>> customUrltests, {
+    String pinUrltestTag = '',
+  }) {
     final setting = SettingManager.getConfig();
     final region = setting.regionCode.toLowerCase();
     final s = SingboxConfigBuilder.settings;
@@ -359,6 +462,7 @@ class VPNService {
     s.privateDirect = setting.privateDirect;
     s.finalOutboundTag = finalTag;
     s.customUrltests = customUrltests;
+    s.pinnedUrltestTag = pinUrltestTag;
     s.ntpEnable = setting.ntp.enable;
     s.ntpServer = setting.ntp.server;
     s.ntpPort = setting.ntp.port;
@@ -372,8 +476,12 @@ class VPNService {
     SingboxExportType type,
     String? host,
     String secret,
-    String savePath,
-  ) async {
+    String savePath, {
+    // Internal: post-connect validation pinning the urltest group to
+    // the candidate it proved works. The user's selection ([current])
+    // is unchanged; the next ordinary setServer clears the pin.
+    String pinUrltestTag = '',
+  }) async {
     _current = current;
     _tunMode = await getTunMode();
     if (current.groupid.isEmpty && current.tag.isEmpty) {
@@ -450,7 +558,14 @@ class VPNService {
         ? secret
         : (ClashApi.secret.isNotEmpty ? ClashApi.secret : _generateSecret());
     ClashApi.secret = effectiveSecret;
-    _applySettings(type, host, effectiveSecret, finalTag, customUrltests);
+    _applySettings(
+      type,
+      host,
+      effectiveSecret,
+      finalTag,
+      customUrltests,
+      pinUrltestTag: pinUrltestTag,
+    );
 
     final config = SingboxConfig();
     config.log = {
@@ -488,10 +603,58 @@ class VPNService {
 
     final diversion = ServerManager.getDiversionGroups();
     if (diversion.error != null) return diversion.error;
+
+    // Local built-in rule-sets: copy the .srs files these diversion
+    // rules reference from bundled assets to the runtime directory
+    // and point route.rule_set there. Missing files are skipped with
+    // warnings by the builder (existence predicate), never emitted
+    // as paths the core would crash on.
+    final neededRuleSets = <String>{};
+    for (final group in diversion.data!) {
+      neededRuleSets.addAll(group.item1.ruleSetBuildIn);
+      neededRuleSets.addAll(
+        group.item1.ruleSet.where(RuleSetFiles.isBuiltInEntry),
+      );
+    }
+    final builderSettings = SingboxConfigBuilder.settings;
+    builderSettings.extraRuleSets = ServerManager.getDiversionGroupConfig()
+        .ruleSetItems
+        .map((item) => item.toJson())
+        .toList();
+    builderSettings.ruleSetFileExists = (path) => File(path).existsSync();
+    if (neededRuleSets.isNotEmpty) {
+      final setting = SettingManager.getConfig();
+      if (setting.ruleSets.useRemoteGeoSite ||
+          setting.ruleSets.useRemoteGeoIp ||
+          setting.ruleSets.useRemoteAcl) {
+        options.warnings.add('远程 rule-set 更新暂未接线，本次使用内置本地 .srs 文件');
+      }
+      try {
+        final baseDir = ruleSetBaseDirOverride ?? await PathUtils.ruleSetDir();
+        final prepared = await RuleSetFiles.ensure(
+          needed: neededRuleSets,
+          baseDir: baseDir,
+        );
+        builderSettings.geositeDir = prepared.dirs['geosite'] ?? '';
+        builderSettings.geoipDir = prepared.dirs['geoip'] ?? '';
+        builderSettings.aclDir = prepared.dirs['acl'] ?? '';
+        options.warnings.addAll(prepared.warnings);
+      } catch (e) {
+        builderSettings.geositeDir = '';
+        builderSettings.geoipDir = '';
+        builderSettings.aclDir = '';
+        options.warnings.add('本地 rule-set 目录准备失败，相关分流条件已跳过: $e');
+      }
+    } else {
+      builderSettings.geositeDir = '';
+      builderSettings.geoipDir = '';
+      builderSettings.aclDir = '';
+    }
+
     config.route = SingboxConfigBuilder.route(
-      '',
-      '',
-      '',
+      builderSettings.geositeDir,
+      builderSettings.geoipDir,
+      builderSettings.aclDir,
       '',
       null,
       null,
@@ -521,7 +684,205 @@ class VPNService {
       return ReturnResultError('write core config failed: $e');
     }
     _configPath = savePath;
+    // Remember what start/reload must validate: the effective final
+    // outbound (a "final" diversion group can override the selection)
+    // and the candidate node tags present in this config.
+    _nodeTags = nodeTags;
+    _effectiveFinalTag = config.route!.finalOutbound;
+    _lastCurrent = current;
+    _lastExportType = type;
+    _lastHost = host;
+    _lastSecret = effectiveSecret;
+    _lastSavePath = savePath;
+    _lastOptions = options;
     return null;
+  }
+
+  /// Default probe: official clash_api delay against a real site.
+  /// Per-outbound, so diversion rules cannot fake a pass.
+  static Future<ProbeResult> _clashApiProbe(
+    String tag,
+    String targetUrl,
+    Duration timeout,
+  ) async {
+    final controlPort = SettingManager.getConfig().proxy.controlPort;
+    final timeoutSec = timeout.inSeconds < 1 ? 1 : timeout.inSeconds;
+    final result = await ClashApi.getDelay(
+      controlPort,
+      tag,
+      timeoutSec,
+      targetUrl: targetUrl,
+    );
+    if (result.error != null) {
+      return ProbeResult.failure(tag, targetUrl, result.error!.message);
+    }
+    return ProbeResult.success(
+      tag,
+      targetUrl,
+      int.tryParse(result.data ?? '') ?? 0,
+    );
+  }
+
+  static List<CandidateNode> _candidateNodes(Set<String> tags) {
+    final latencyByTag = <String, int?>{};
+    for (final item in ServerManager.getConfig().items) {
+      if (!item.enable) continue;
+      for (final server in item.servers) {
+        if (!tags.contains(server.tag)) continue;
+        latencyByTag[server.tag] = int.tryParse(server.latency);
+      }
+    }
+    return tags
+        .map((tag) => CandidateNode(tag, latencyMs: latencyByTag[tag]))
+        .toList();
+  }
+
+  /// Build the validation request for the effective final outbound.
+  static Future<ValidationRequest> _validationRequest() async {
+    final target = SingboxConfigBuilder.settings.urlTestUrl;
+    final classifyTarget = target.contains('youtube.com')
+        ? 'https://www.google.com/'
+        : kRealSiteUrlTestUrl;
+    final options = validationOptionsOverride ?? const ValidationOptions();
+    final finalTag = _effectiveFinalTag;
+
+    ValidationRequest request(
+      ValidationMode mode,
+      List<String> candidates, {
+      String? currentPick,
+    }) => ValidationRequest(
+      mode: mode,
+      candidates: candidates,
+      targetUrl: target,
+      currentPick: currentPick,
+      classifyTargetUrl: classifyTarget,
+      options: options,
+    );
+
+    if (finalTag == kOutboundTagBlock) {
+      return request(ValidationMode.block, const []);
+    }
+    if (finalTag == kOutboundTagDirect) {
+      return request(ValidationMode.direct, const [kOutboundTagDirect]);
+    }
+    final isUrltest =
+        finalTag == kOutboundTagUrltest ||
+        finalTag.startsWith('$kOutboundTagUrltest-');
+    if (!isUrltest) {
+      // Manually picked node (or final diversion pointing at one):
+      // validate exactly it, never switch.
+      return request(ValidationMode.manual, [finalTag]);
+    }
+
+    // Auto: candidates are the urltest group's members (custom group
+    // members when a custom group is effective, else all nodes in
+    // the config), fastest known first, current pick first.
+    var memberTags = _nodeTags;
+    if (finalTag.startsWith('$kOutboundTagUrltest-')) {
+      final remark = finalTag.substring(kOutboundTagUrltest.length + 1);
+      for (final urltest in ServerManager.getOrCreateCustomGroup().urltests) {
+        if (urltest.remark == remark) {
+          memberTags = _resolveUrltestMembers(urltest, _nodeTags).toSet();
+          break;
+        }
+      }
+    }
+    String? currentPick;
+    if (validationCurrentPickOverride != null) {
+      currentPick = await validationCurrentPickOverride!(finalTag);
+    } else if (validationProbeOverride == null) {
+      final controlPort = SettingManager.getConfig().proxy.controlPort;
+      final current = await ClashApi.getCurrentServerForUrltest(
+        finalTag,
+        controlPort,
+      );
+      if (current.error == null && current.data!.now.isNotEmpty) {
+        currentPick = current.data!.now;
+      }
+    }
+    return request(
+      ValidationMode.auto,
+      orderCandidates(_candidateNodes(memberTags), currentPick: currentPick),
+      currentPick: currentPick,
+    );
+  }
+
+  /// Pin the urltest group to [tag]: regenerate the config with the
+  /// same user selection and reload the core. Returns null on success
+  /// or an error detail.
+  static Future<String?> _pinCandidate(String tag) async {
+    final current = _lastCurrent;
+    if (current == null || _lastSavePath.isEmpty) {
+      return 'no generated config to pin candidate $tag into';
+    }
+    final options = VPNServiceSetServerOptions();
+    final template = _lastOptions;
+    if (template != null) {
+      options.disabledServerError = template.disabledServerError;
+      options.invalidServerError = template.invalidServerError;
+      options.expiredServerError = template.expiredServerError;
+    }
+    final setError = await setServer(
+      current,
+      options,
+      _lastExportType,
+      _lastHost,
+      _lastSecret,
+      _lastSavePath,
+      pinUrltestTag: tag,
+    );
+    if (setError != null) return setError.message;
+    final reloadError = await FlutterVpnService.reload(
+      configPath: _configPath,
+      tunMode: _tunMode,
+      timeout: getTimeoutByOutboundCount(_nodeTags.length, _tunMode),
+    );
+    if (reloadError != null) return reloadError.message;
+    // Traffic now leaves through the pinned candidate.
+    _currentServerForUrltest.now = tag;
+    return null;
+  }
+
+  /// Run real-site validation after the core reports started. Only a
+  /// pass may set state connected; failure stops the core and returns
+  /// the classified reason.
+  static Future<ReturnResultError?> _validateAndFinish(int generation) async {
+    _validating = true;
+    _setState(FlutterVpnServiceState.connecting);
+    try {
+      final request = await _validationRequest();
+      final validator = ConnectionValidator(
+        probe: validationProbeOverride ?? _clashApiProbe,
+        pin: _pinCandidate,
+        onAttempt: (attempt) => Log.i('real-site validation: $attempt'),
+      );
+      final outcome = await validator.validate(
+        request,
+        isCancelled: () => generation != _generation,
+      );
+      lastValidationOutcome = outcome;
+      Log.i('real-site validation outcome: ${outcome.message}');
+      if (outcome.cancelled || generation != _generation) {
+        return ReturnResultError(outcome.message);
+      }
+      if (outcome.ok) {
+        if (outcome.validatedTag != null &&
+            request.mode == ValidationMode.auto) {
+          _currentServerForUrltest.now = outcome.validatedTag!;
+        }
+        _validating = false;
+        _setState(FlutterVpnServiceState.connected);
+        return null;
+      }
+      // Never leave a core running behind a disconnected UI, and
+      // never show connected for a path that cannot open real sites.
+      _validating = false;
+      await FlutterVpnService.stop();
+      _setState(FlutterVpnServiceState.disconnected);
+      return ReturnResultError(outcome.message);
+    } finally {
+      _validating = false;
+    }
   }
 
   static Future<ReturnResultError?> start(Duration timeout) async {
@@ -530,6 +891,8 @@ class VPNService {
         'core config has not been generated yet (setServer not called)',
       );
     }
+    final generation = ++_generation;
+    _validating = true;
     _setState(FlutterVpnServiceState.connecting);
     final error = await FlutterVpnService.start(
       configPath: _configPath,
@@ -537,11 +900,18 @@ class VPNService {
       timeout: timeout,
     );
     if (error != null) {
+      _validating = false;
       _setState(FlutterVpnServiceState.disconnected);
-      return convertErr(error);
+      return ReturnResultError(
+        '[${ConnectionFailureCategory.coreNotRunning.label}] '
+        '核心启动失败，未显示已连接: ${error.message}',
+      );
     }
-    _setState(FlutterVpnServiceState.connected);
-    return null;
+    if (generation != _generation) {
+      _validating = false;
+      return ReturnResultError('[已取消] 连接被取消，未显示已连接');
+    }
+    return _validateAndFinish(generation);
   }
 
   static Future<ReturnResultError?> reload(Duration timeout) async {
@@ -550,21 +920,37 @@ class VPNService {
         'core config has not been generated yet (setServer not called)',
       );
     }
+    final generation = ++_generation;
+    _validating = true;
+    // Reloading is not "connected" until the new config proves it can
+    // open a real site.
+    _setState(FlutterVpnServiceState.connecting);
     final error = await FlutterVpnService.reload(
       configPath: _configPath,
       tunMode: _tunMode,
       timeout: timeout,
     );
     if (error != null) {
-      // Do not keep showing connected if the core rejected the reload.
+      _validating = false;
+      await FlutterVpnService.stop();
       _setState(FlutterVpnServiceState.disconnected);
-      return convertErr(error);
+      return ReturnResultError(
+        '[${ConnectionFailureCategory.coreNotRunning.label}] '
+        '核心重载失败，已停止，未显示已连接: ${error.message}',
+      );
     }
-    _setState(FlutterVpnServiceState.connected);
-    return null;
+    if (generation != _generation) {
+      _validating = false;
+      return ReturnResultError('[已取消] 连接被取消，未显示已连接');
+    }
+    return _validateAndFinish(generation);
   }
 
   static Future<ReturnResultError?> stop() async {
+    // Invalidate any in-flight validation so it cannot flip the state
+    // back to connected after the user stopped.
+    _generation++;
+    _validating = false;
     final error = await FlutterVpnService.stop();
     _setState(FlutterVpnServiceState.disconnected);
     return error == null ? null : convertErr(error);

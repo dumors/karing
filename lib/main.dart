@@ -215,7 +215,7 @@ Future<void> ensureSingleInstanceOrExit(List<String> args) async {
     if (args != null && args.isNotEmpty) {
       String schemeArg = args.firstWhere((element) {
         final arg = element.toString().trim();
-        return arg.startsWith(SystemSchemeUtils.getKaringSchemeWith()) ||
+        return SystemSchemeUtils.startsWithAppScheme(arg) ||
             arg.startsWith(SystemSchemeUtils.getClashSchemeWith()) ||
             arg.startsWith(SystemSchemeUtils.getSingboxSchemeWith());
       }, orElse: () => '');

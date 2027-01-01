@@ -8,10 +8,10 @@ class AppUtils {
 
   static String getName() => 'EasyLink';
 
-  static String getId() => 'com.nebula.karing';
+  static String getId() => 'com.dumors.easylink';
 
   /// App group shared with the network extension on Apple platforms.
-  static String getGroupId() => 'group.com.nebula.karing';
+  static String getGroupId() => 'group.com.dumors.easylink';
 
   /// Version baked into this build, in the four-part form
   /// `major.minor.patch.build` (pubspec `1.2.29+3212`). The launch check

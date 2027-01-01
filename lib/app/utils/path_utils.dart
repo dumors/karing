@@ -70,6 +70,18 @@ class PathUtils {
     return dir;
   }
 
+  /// Runtime directory for local built-in rule-set (.srs) files copied
+  /// out of bundled assets (see RuleSetFiles). Lives under the profile
+  /// data dir: "clear cache" deletes it and VPNService.prepareFiles()
+  /// re-copies what the current diversion rules need. The core reads
+  /// these paths directly, so they must be real files — on Android the
+  /// assets inside the APK are not.
+  static Future<String> ruleSetDir() async {
+    final dir = path.join(await profileDataDir(), 'rulesets');
+    await Directory(dir).create(recursive: true);
+    return dir;
+  }
+
   static Future<String> cacheDir() async {
     if (_cacheDir != null) {
       return _cacheDir!;

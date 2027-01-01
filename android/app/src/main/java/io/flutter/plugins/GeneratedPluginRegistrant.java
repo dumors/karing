@@ -151,9 +151,9 @@ public final class GeneratedPluginRegistrant {
       Log.e(TAG, "Error registering plugin url_launcher_android, io.flutter.plugins.urllauncher.UrlLauncherPlugin", e);
     }
     try {
-      flutterEngine.getPlugins().add(new io.nebula.vpn_service.VpnServicePlugin());
+      flutterEngine.getPlugins().add(new com.dumors.easylink.vpn_service.VpnServicePlugin());
     } catch (Exception e) {
-      Log.e(TAG, "Error registering plugin vpn_service, io.nebula.vpn_service.VpnServicePlugin", e);
+      Log.e(TAG, "Error registering plugin vpn_service, com.dumors.easylink.vpn_service.VpnServicePlugin", e);
     }
   }
 }

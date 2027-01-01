@@ -195,9 +195,28 @@ class SingboxBuilderSettings {
   // Custom urltest groups: remark -> member outbound tags.
   Map<String, List<String>> customUrltests = {};
   // Local rule-set (.srs) directories; empty = cannot define rule-sets.
+  // These must be runtime-readable directories the core can open
+  // (VPNService copies bundled assets there via RuleSetFiles); the
+  // file for geosite:cn is <geositeDir>/cn.srs.
   String geositeDir = '';
   String geoipDir = '';
   String aclDir = '';
+  // Existence check for local rule-set files, injected by VPNService.
+  // When set and a file is missing, the rule-set is skipped with a
+  // warning instead of emitting a path the core crashes on. Null =
+  // cannot verify (profile export), definitions are emitted as-is.
+  bool Function(String path)? ruleSetFileExists;
+  // Rule-set definitions carried by subscriptions
+  // (ServerDiversionGroupRuleSetItem JSON maps). A diversion rule
+  // referencing one by tag gets its definition emitted; unreferenced
+  // definitions are not emitted (no needless remote downloads).
+  List<Map<String, dynamic>> extraRuleSets = [];
+  // When non-empty, urltest groups containing this tag are pinned to
+  // just it. Set by post-connect validation after it proves this
+  // candidate opens a real site but the urltest group's current pick
+  // does not (or is unknown), so traffic really uses the validated
+  // node. Cleared on the next ordinary setServer.
+  String pinnedUrltestTag = '';
 
   bool ntpEnable = false;
   String ntpServer = 'time.windows.com';
@@ -467,7 +486,13 @@ class SingboxConfigBuilder {
     Map<String, dynamic> urltestGroup(String tag, List<String> members) => {
       'type': 'urltest',
       'tag': tag,
-      'outbounds': members,
+      // Validation pin: a single-member group routes exactly through
+      // the candidate proven to open a real site.
+      'outbounds':
+          settings.pinnedUrltestTag.isNotEmpty &&
+              members.contains(settings.pinnedUrltestTag)
+          ? [settings.pinnedUrltestTag]
+          : members,
       'url': settings.urlTestUrl,
       'interval': settings.urlTestInterval,
       'tolerance': settings.urlTestTolerance,
@@ -609,17 +634,42 @@ class SingboxConfigBuilder {
       }
 
       final ruleSetTags = <String>[];
-      for (final entry in [...rules.ruleSetBuildIn, ...rules.ruleSet]) {
-        final parts = entry.split(':');
-        if (parts.length != 2) continue;
-        final kind = parts[0].trim().toLowerCase();
-        final name = parts[1].trim();
-        final dir = dirs[kind] ?? '';
+      void addRuleSetTag(String tag) {
+        if (!ruleSetTags.contains(tag)) ruleSetTags.add(tag);
+      }
+
+      // Built-in local rule-set, e.g. geosite:cn -> <geositeDir>/cn.srs
+      // (the bundled asset is assets/datas/geosite/cn.srs; VPNService
+      // copies it to the runtime dir). Missing dir/file = skip with a
+      // warning, never emit a path the core cannot load.
+      void addBuiltIn(String entry) {
+        final sep = entry.indexOf(':');
+        final kind = entry.substring(0, sep).trim().toLowerCase();
+        final name = entry.substring(sep + 1).trim();
+        if (!dirs.containsKey(kind) ||
+            name.isEmpty ||
+            name.contains('/') ||
+            name.contains('\\') ||
+            name.contains('..')) {
+          route.warnings.add(
+            'rule-set "$entry" skipped: not a valid geosite:/geoip:/acl: name',
+          );
+          return;
+        }
+        final dir = dirs[kind]!;
         if (dir.isEmpty) {
           route.warnings.add(
             'rule-set $kind:$name skipped: no local rule-set directory configured',
           );
-          continue;
+          return;
+        }
+        final filePath = '$dir/$name.srs';
+        final exists = settings.ruleSetFileExists;
+        if (exists != null && !exists(filePath)) {
+          route.warnings.add(
+            'rule-set $kind:$name skipped: local file $filePath does not exist',
+          );
+          return;
         }
         final tag = '$kind-$name';
         if (definedRuleSets.add(tag)) {
@@ -627,10 +677,112 @@ class SingboxConfigBuilder {
             'type': 'local',
             'tag': tag,
             'format': 'binary',
-            'path': '$dir/$tag.srs',
+            'path': filePath,
           });
         }
-        ruleSetTags.add(tag);
+        addRuleSetTag(tag);
+      }
+
+      for (final entry in rules.ruleSetBuildIn) {
+        if (entry.trim().isEmpty) continue;
+        if (!entry.contains(':')) {
+          route.warnings.add(
+            'rule-set "$entry" skipped: built-in rule-sets must be '
+            'geosite:/geoip:/acl: names',
+          );
+          continue;
+        }
+        addBuiltIn(entry.trim());
+      }
+      for (final rawEntry in rules.ruleSet) {
+        final entry = rawEntry.trim();
+        if (entry.isEmpty) continue;
+        if (entry.startsWith('https://') || entry.startsWith('http://')) {
+          // Remote rule-set URL (.srs binary or .json source).
+          final uri = Uri.tryParse(entry);
+          final derived = uri == null
+              ? null
+              : ServerDiversionGroupRuleSetItem.getTagFromUrl(uri);
+          if (uri == null || derived == null) {
+            route.warnings.add(
+              'rule-set "$entry" skipped: cannot derive a tag from the URL',
+            );
+            continue;
+          }
+          var tag = derived;
+          var suffix = 2;
+          // Same tag from a different URL gets a suffixed definition;
+          // the same URL referenced twice shares one.
+          while (definedRuleSets.contains(tag) &&
+              !route.ruleSet.any(
+                (d) => d is Map && d['tag'] == tag && d['url'] == entry,
+              )) {
+            tag = '$derived-${suffix++}';
+          }
+          if (definedRuleSets.add(tag)) {
+            route.ruleSet.add({
+              'type': 'remote',
+              'tag': tag,
+              'format': entry.toLowerCase().contains('.json')
+                  ? 'source'
+                  : 'binary',
+              'url': entry,
+            });
+          }
+          addRuleSetTag(tag);
+          continue;
+        }
+        final sep = entry.indexOf(':');
+        if (sep > 0 && dirs.containsKey(entry.substring(0, sep).trim())) {
+          addBuiltIn(entry);
+          continue;
+        }
+        // Tag referencing a subscription-carried definition.
+        Map<String, dynamic>? definition;
+        for (final extra in settings.extraRuleSets) {
+          if (extra['tag']?.toString() == entry) {
+            definition = extra;
+            break;
+          }
+        }
+        if (definition == null) {
+          route.warnings.add(
+            'rule-set "$entry" skipped: no definition found '
+            '(not a URL, built-in name, or subscription rule-set)',
+          );
+          continue;
+        }
+        final type = definition['type']?.toString() ?? 'remote';
+        if (type == 'remote' && (definition['url']?.toString() ?? '').isEmpty) {
+          route.warnings.add(
+            'rule-set "$entry" skipped: remote definition has no URL',
+          );
+          continue;
+        }
+        if (type == 'local') {
+          final localPath = definition['path']?.toString() ?? '';
+          final exists = settings.ruleSetFileExists;
+          if (localPath.isEmpty || (exists != null && !exists(localPath))) {
+            route.warnings.add(
+              'rule-set "$entry" skipped: local file $localPath does not exist',
+            );
+            continue;
+          }
+        }
+        if (definedRuleSets.add(entry)) {
+          route.ruleSet.add({
+            'type': type,
+            'tag': entry,
+            'format': definition['format']?.toString() ?? 'binary',
+            if (definition['url'] != null) 'url': definition['url'],
+            if (definition['path'] != null) 'path': definition['path'],
+            if (definition['download_detour'] != null)
+              'download_detour': definition['download_detour'],
+            if (definition['update_interval'] != null)
+              'update_interval': definition['update_interval'],
+          });
+        }
+        addRuleSetTag(entry);
       }
       if (ruleSetTags.isNotEmpty) rule['rule_set'] = ruleSetTags;
       if (rule.isEmpty) continue;

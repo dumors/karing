@@ -1,4 +1,4 @@
-package com.nebula.karing
+package com.dumors.easylink
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -20,13 +20,13 @@ class TileService : TileService() {
                         intent: Intent,
                 ) {
                     when (intent.action) {
-                        io.nebula.vpn_service.VpnServiceImpl.ACTION_START_RESULT -> {
+                        com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_START_RESULT -> {
                             update()
                         }
-                        io.nebula.vpn_service.VpnServiceImpl.ACTION_STOPED -> {
+                        com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STOPED -> {
                             update()
                         }
-                        io.nebula.vpn_service.VpnServiceImpl.ACTION_STATE -> {
+                        com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STATE -> {
                             update()
                         }
                     }
@@ -37,9 +37,9 @@ class TileService : TileService() {
         if (!receiverRegistered) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 var intentFilter = IntentFilter()
-                intentFilter.addAction(io.nebula.vpn_service.VpnServiceImpl.ACTION_STOPED)
-                intentFilter.addAction(io.nebula.vpn_service.VpnServiceImpl.ACTION_START_RESULT)
-                intentFilter.addAction(io.nebula.vpn_service.VpnServiceImpl.ACTION_STATE)
+                intentFilter.addAction(com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STOPED)
+                intentFilter.addAction(com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_START_RESULT)
+                intentFilter.addAction(com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STATE)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     registerReceiver(receiver, intentFilter, Context.RECEIVER_EXPORTED)
                 } else {
@@ -60,9 +60,9 @@ class TileService : TileService() {
     }
 
     override fun onClick() {
-        val state = io.nebula.vpn_service.VpnServiceImpl.getCurrentState()
-        if ((state != io.nebula.vpn_service.VpnState.CONNECTED) &&
-                        (state != io.nebula.vpn_service.VpnState.DISCONNECTED)
+        val state = com.dumors.easylink.vpn_service.VpnServiceImpl.getCurrentState()
+        if ((state != com.dumors.easylink.vpn_service.VpnState.CONNECTED) &&
+                        (state != com.dumors.easylink.vpn_service.VpnState.DISCONNECTED)
         ) {
             return
         }
@@ -70,14 +70,14 @@ class TileService : TileService() {
             var intent = Intent()
             intent.setClassName(
                     getPackageName(),
-                    io.nebula.vpn_service.VpnServiceImpl::class.java.name
+                    com.dumors.easylink.vpn_service.VpnServiceImpl::class.java.name
             )
             intent.putExtra("actionBy", "tile")
-            if (state == io.nebula.vpn_service.VpnState.CONNECTED) {
-                intent.setAction(io.nebula.vpn_service.VpnServiceImpl.ACTION_STOP)
+            if (state == com.dumors.easylink.vpn_service.VpnState.CONNECTED) {
+                intent.setAction(com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STOP)
                 startService(intent)
             } else {
-                intent.setAction(io.nebula.vpn_service.VpnServiceImpl.ACTION_START)
+                intent.setAction(com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_START)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)
                 } else {
@@ -119,10 +119,10 @@ class TileService : TileService() {
         if (!isValid()) {
             active = null
         } else {
-            val state = io.nebula.vpn_service.VpnServiceImpl.getCurrentState()
-            if (state == io.nebula.vpn_service.VpnState.CONNECTED) {
+            val state = com.dumors.easylink.vpn_service.VpnServiceImpl.getCurrentState()
+            if (state == com.dumors.easylink.vpn_service.VpnState.CONNECTED) {
                 active = true
-            } else if (state == io.nebula.vpn_service.VpnState.DISCONNECTED) {
+            } else if (state == com.dumors.easylink.vpn_service.VpnState.DISCONNECTED) {
                 active = false
             } else {
                 active = null
@@ -141,7 +141,7 @@ class TileService : TileService() {
 
     private fun serviceFile(): File {
         val context = this as Context
-        return File(context.getFilesDir(), io.nebula.vpn_service.VpnServiceImpl.service_file_name)
+        return File(context.getFilesDir(), com.dumors.easylink.vpn_service.VpnServiceImpl.service_file_name)
     }
 
     private fun serviceFilePath(): String {

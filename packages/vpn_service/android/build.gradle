@@ -1,0 +1,47 @@
+group = "com.dumors.easylink.vpn_service"
+version = "1.0"
+
+buildscript {
+    ext.kotlin_version = "2.4.20"
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools.build:gradle:9.3.1")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version")
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "kotlin-android"
+
+android {
+    namespace = "com.dumors.easylink.vpn_service"
+    compileSdk = 37
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_17.toString()
+    }
+    defaultConfig {
+        minSdk = 26
+    }
+}
+
+dependencies {
+    // Official sing-box libbox AAR, built by tools/build-libbox.sh into
+    // android/libbox (see that script for version/tags/GPL source note).
+    implementation project(":libbox")
+    implementation "androidx.core:core-ktx:1.15.0"
+}

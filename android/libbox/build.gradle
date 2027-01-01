@@ -1,0 +1,6 @@
+// Local module exposing the official sing-box libbox AAR.
+// The AAR itself is built by tools/build-libbox.sh (sing-box v1.14.13,
+// GPL-3.0, source = the public tag) and is not committed to git
+// because of its size; CI builds it before assembling the app.
+configurations.maybeCreate("default")
+artifacts.add("default", file("libbox.aar"))

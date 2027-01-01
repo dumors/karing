@@ -1,31 +1,22 @@
-// This is a basic Flutter widget test.
+// Smoke test for the app root widget.
 //
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:material_ui/material_ui.dart';
+// This replaces the Flutter template counter test, which never matched
+// this app (there is no counter) and whose `main(List<String> args)`
+// signature made the whole file fail to load under `flutter test`.
+// Pumping MyApp needs the full app initialization (settings, server
+// config, native channels), so this only verifies the root widget
+// constructs with its launch arguments.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:karing/my_app.dart';
 
-void main(List<String> args) {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(
-      MyApp(args: args, startFailedReason: null, startFailedReasonDesc: null),
+void main() {
+  test('MyApp constructs with launch arguments', () {
+    final app = MyApp(
+      args: const [],
+      startFailedReason: null,
+      startFailedReasonDesc: null,
     );
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(app.args, isEmpty);
+    expect(app.startFailedReason, isNull);
   });
 }

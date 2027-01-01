@@ -13,7 +13,7 @@
 class AppSchemeActions {
   AppSchemeActions._();
 
-  static String scheme() => 'karing';
+  static String scheme() => 'easylink';
 
   static String connectAction() => 'connect';
 

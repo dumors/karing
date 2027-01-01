@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
 import 'package:karing/app/utils/singbox_config_builder.dart';
+import 'package:tuple/tuple.dart';
 
 ProxyConfig vlessNode() {
   final node = ProxyConfig();
@@ -200,6 +201,128 @@ void main() {
     final clashApi = experimental['clash_api'] as Map<String, dynamic>;
     expect(clashApi['external_controller'], '127.0.0.1:3057');
     expect(clashApi['secret'], 'test-secret');
+  });
+
+  SingboxRoute routeWith(DiversionRulesGroup group) {
+    return SingboxConfigBuilder.route(
+      '',
+      '',
+      '',
+      '',
+      null,
+      null,
+      null,
+      true,
+      const [],
+      {},
+      null,
+      [Tuple3(group, ProxyConfig()..tag = kOutboundTagUrltest, const [])],
+      const [],
+      null,
+      null,
+      null,
+      null,
+      'group-1',
+      SingboxExportType.karing,
+    );
+  }
+
+  test('built-in rule-set path points at runtime .srs file', () {
+    SingboxConfigBuilder.settings
+      ..geositeDir = '/data/rulesets/geosite'
+      ..ruleSetFileExists = (_) => true;
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'video'
+      ..ruleSetBuildIn = ['geosite:youtube'];
+    final route = routeWith(group);
+    expect(route.ruleSet, hasLength(1));
+    final definition = route.ruleSet.single as Map;
+    expect(definition['type'], 'local');
+    expect(definition['tag'], 'geosite-youtube');
+    // File stem is the rule name, matching the bundled asset
+    // assets/datas/geosite/youtube.srs copied to the runtime dir.
+    expect(definition['path'], '/data/rulesets/geosite/youtube.srs');
+    final rule = route.rules.last as Map;
+    expect(rule['rule_set'], ['geosite-youtube']);
+  });
+
+  test('missing local .srs is skipped with warning, never emitted', () {
+    SingboxConfigBuilder.settings
+      ..geositeDir = '/data/rulesets/geosite'
+      ..ruleSetFileExists = (_) => false;
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'video'
+      ..ruleSetBuildIn = ['geosite:youtube'];
+    final route = routeWith(group);
+    expect(route.ruleSet, isEmpty);
+    expect(route.warnings.join(), contains('geosite:youtube'));
+    // The rule that only referenced the missing set must not survive
+    // as a rule_set reference the core cannot load.
+    for (final rule in route.rules) {
+      expect((rule as Map).containsKey('rule_set'), isFalse);
+    }
+  });
+
+  test('no rule-set directory configured skips with warning', () {
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'video'
+      ..ruleSetBuildIn = ['geoip:cn'];
+    final route = routeWith(group);
+    expect(route.ruleSet, isEmpty);
+    expect(route.warnings.join(), contains('geoip:cn'));
+  });
+
+  test('remote rule-set URL and subscription definition are emitted', () {
+    SingboxConfigBuilder.settings.extraRuleSets = [
+      {
+        'type': 'remote',
+        'tag': 'sub-set',
+        'format': 'binary',
+        'url': 'https://example.com/sub-set.srs',
+      },
+    ];
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'custom'
+      ..ruleSet = ['https://example.com/ads.srs', 'sub-set', 'unknown-tag'];
+    final route = routeWith(group);
+    final byTag = {
+      for (final d in route.ruleSet) (d as Map)['tag'] as String: d,
+    };
+    expect(byTag['ads']?['type'], 'remote');
+    expect(byTag['ads']?['url'], 'https://example.com/ads.srs');
+    expect(byTag['sub-set']?['url'], 'https://example.com/sub-set.srs');
+    expect(byTag.containsKey('unknown-tag'), isFalse);
+    expect(route.warnings.join(), contains('unknown-tag'));
+    final rule = route.rules.last as Map;
+    expect(rule['rule_set'], containsAll(['ads', 'sub-set']));
+  });
+
+  test('pinned urltest group contains only the validated candidate', () {
+    SingboxConfigBuilder.settings.pinnedUrltestTag = 'node-b';
+    final result = SingboxConfigBuilder.outbounds(
+      kOutboundTagUrltest,
+      {'node-a', 'node-b'},
+      {},
+      null,
+      [
+        {'type': 'vless', 'tag': 'node-a', 'server': 'a.example.com'},
+        {'type': 'vless', 'tag': 'node-b', 'server': 'b.example.com'},
+      ],
+      null,
+      {},
+      [],
+      null,
+      null,
+      SingboxExportType.karing,
+    );
+    expect(result.error, isNull);
+    final urltest =
+        result.data!.firstWhere((o) => (o as Map)['type'] == 'urltest') as Map;
+    expect(urltest['outbounds'], ['node-b']);
   });
 
   test('outbounds with no usable node is an error, not a fake config', () {

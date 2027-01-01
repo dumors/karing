@@ -1,4 +1,4 @@
-package com.nebula.karing
+package com.dumors.easylink
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,12 +10,12 @@ import org.json.JSONObject
 
 class AutomationCommandReceiver : BroadcastReceiver() {
     companion object {
-        const val ACTION_CONNECT = "com.nebula.karing.action.CONNECT"
-        const val ACTION_DISCONNECT = "com.nebula.karing.action.DISCONNECT"
-        const val ACTION_RECONNECT = "com.nebula.karing.action.RECONNECT"
+        const val ACTION_CONNECT = "com.dumors.easylink.action.CONNECT"
+        const val ACTION_DISCONNECT = "com.dumors.easylink.action.DISCONNECT"
+        const val ACTION_RECONNECT = "com.dumors.easylink.action.RECONNECT"
     }
     private fun serviceFile(context: Context): File {
-        return File(context.filesDir, io.nebula.vpn_service.VpnServiceImpl.service_file_name)
+        return File(context.filesDir, com.dumors.easylink.vpn_service.VpnServiceImpl.service_file_name)
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -59,7 +59,7 @@ class AutomationCommandReceiver : BroadcastReceiver() {
 
     private fun connect(context: Context) {
         val serviceIntent = createServiceIntent(context)
-        serviceIntent.action = io.nebula.vpn_service.VpnServiceImpl.ACTION_START
+        serviceIntent.action = com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_START
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(serviceIntent)
         } else {
@@ -69,7 +69,7 @@ class AutomationCommandReceiver : BroadcastReceiver() {
 
     private fun disconnect(context: Context) {
         val serviceIntent = createServiceIntent(context)
-        serviceIntent.action = io.nebula.vpn_service.VpnServiceImpl.ACTION_STOP
+        serviceIntent.action = com.dumors.easylink.vpn_service.VpnServiceImpl.ACTION_STOP
         context.startService(serviceIntent)
     }
 
@@ -82,7 +82,7 @@ class AutomationCommandReceiver : BroadcastReceiver() {
         val serviceIntent = Intent()
         serviceIntent.setClassName(
                 context.packageName,
-                io.nebula.vpn_service.VpnServiceImpl::class.java.name
+                com.dumors.easylink.vpn_service.VpnServiceImpl::class.java.name
         )
         serviceIntent.putExtra("actionBy", "automation")
         serviceIntent.putExtra("source", "broadcast")
