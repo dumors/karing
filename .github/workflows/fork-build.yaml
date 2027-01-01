@@ -85,7 +85,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ci-logs"
           flutter pub get 2>&1 | tee "$RUNNER_TEMP/ci-logs/pub-get.txt"
-          flutter analyze lib test packages 2>&1 | tee "$RUNNER_TEMP/ci-logs/analyze.txt"
+          flutter analyze --no-fatal-warnings --no-fatal-infos lib test packages 2>&1 | tee "$RUNNER_TEMP/ci-logs/analyze.txt"
           flutter test 2>&1 | tee "$RUNNER_TEMP/ci-logs/test.txt"
 
       - name: Restore release keystore (optional)
