@@ -1,0 +1,10 @@
+name: vpn_service
+description: Local reimplementation of the vpn_service platform package (official sing-box core).
+version: 0.12.15
+publish_to: none
+environment:
+  sdk: ">=3.12.2 <4.0.0"
+  flutter: ">=3.50.0"
+dependencies:
+  flutter:
+    sdk: flutter

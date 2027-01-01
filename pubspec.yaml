@@ -189,7 +189,7 @@ dependency_overrides:
       ref: 4ee090fc0ddb33d206def614a043641f5a6ef091
       path: packages/screen_capturer_windows
   vpn_service:
-    path: ../vpn-service/
+    path: packages/vpn_service/
     #git:
       #url: https://github.com/KaringX/vpn-service.git
       #ref: main

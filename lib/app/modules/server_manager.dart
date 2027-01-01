@@ -1693,11 +1693,12 @@ class ServerManager {
         for (var server in exist.servers) {
           latencys[server.tag] = server;
         }
+        // EasyLink: do not carry old latency values into a refreshed
+        // subscription. A stale number displayed as current availability
+        // is the fake-green failure this fork exists to fix; nodes start
+        // untested and must pass a fresh real-site check.
         for (var server in item.servers) {
-          ProxyConfig? value = latencys[server.tag];
-          if (value != null) {
-            server.latency = value.latency;
-          }
+          server.latency = "";
         }
         item.enable = exist.enable;
 
