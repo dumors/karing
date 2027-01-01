@@ -58,7 +58,14 @@ class SingboxDNSServerOptions {
     if (server != null && server!.isNotEmpty) map['server'] = server;
     if (serverPort != null) map['server_port'] = serverPort;
     if (path != null && path!.isNotEmpty) map['path'] = path;
-    if (detour != null && detour!.isNotEmpty) map['detour'] = detour;
+    // A detour to the (empty) built-in direct outbound is the default
+    // routing anyway, and official sing-box refuses to START with it
+    // ("detour to an empty direct outbound makes no sense") even
+    // though `sing-box check` accepts it. Omit it; the in-memory
+    // [detour] field stays for latency-test callers.
+    if (detour != null && detour!.isNotEmpty && detour != 'direct') {
+      map['detour'] = detour;
+    }
     if (domainResolver != null &&
         domainResolver!.server.isNotEmpty &&
         domainResolver!.server != tag) {

@@ -471,6 +471,149 @@ void main() {
     expect(route.warnings.join(), contains('removed-node'));
   });
 
+  test('no detour points at the empty direct outbound', () {
+    // Regression: DNS servers carried detour: direct and official
+    // sing-box refused to START ("detour to an empty direct outbound
+    // makes no sense") even though `sing-box check` passed.
+    SingboxConfigBuilder.settings
+      ..resolverDns = [
+        'local',
+        'https://1.1.1.1/dns-query',
+        'https://8.8.8.8/dns-query',
+        'udp://223.6.6.6',
+      ]
+      ..directDns = [
+        'local',
+        'udp://8.8.8.8',
+        'udp://8.8.4.4',
+        'udp://223.6.6.6',
+      ]
+      ..proxyDns = [
+        'https://1.1.1.1/dns-query',
+        'https://8.8.8.8/dns-query',
+        'https://dns.google/dns-query',
+      ]
+      ..ntpEnable = true;
+    final dns = SingboxConfigBuilder.dns(
+      true,
+      SingboxExportType.karing,
+      kOutboundTagUrltest,
+      null,
+    );
+    expect(dns.error, isNull);
+    final servers = dns.data!.servers.cast<Map<String, dynamic>>();
+    for (final server in servers) {
+      expect(
+        server['detour'],
+        isNot(kOutboundTagDirect),
+        reason: 'DNS server ${server['tag']} detours to empty direct',
+      );
+      if (server['detour'] != null) {
+        // Proxy DNS detours through the urltest group, which exists.
+        expect(server['detour'], kOutboundTagUrltest);
+      }
+    }
+    // NTP goes direct by default: no detour field at all.
+    final ntp = SingboxConfigBuilder.ntp() as Map;
+    expect(ntp.containsKey('detour'), isFalse);
+  });
+
+  test('outbound/endpoint detours: direct and dangling stripped', () {
+    final result = SingboxConfigBuilder.outbounds(
+      kOutboundTagUrltest,
+      {'node-a', 'node-b', 'node-c', 'node-d'},
+      {},
+      null,
+      [
+        {
+          'type': 'vless',
+          'tag': 'node-a',
+          'server': 'a.example.com',
+          'detour': 'direct',
+        },
+        {
+          'type': 'vless',
+          'tag': 'node-b',
+          'server': 'b.example.com',
+          'detour': 'removed-node',
+        },
+        {
+          'type': 'vless',
+          'tag': 'node-c',
+          'server': 'c.example.com',
+          'detour': 'node-a',
+        },
+        {
+          'type': 'wireguard',
+          'tag': 'node-d',
+          'detour': 'direct',
+        },
+      ],
+      null,
+      {},
+      [],
+      null,
+      null,
+      SingboxExportType.karing,
+    );
+    expect(result.error, isNull);
+    final endpoints = SingboxConfigBuilder.endpoints(result.data!);
+    final byTag = {
+      for (final o in [...result.data!, ...endpoints])
+        (o as Map)['tag'] as String: o,
+    };
+    expect((byTag['node-a'] as Map).containsKey('detour'), isFalse);
+    expect((byTag['node-b'] as Map).containsKey('detour'), isFalse);
+    // A real chain detour to an existing node is preserved.
+    expect((byTag['node-c'] as Map)['detour'], 'node-a');
+    expect((byTag['node-d'] as Map).containsKey('detour'), isFalse);
+    // Every remaining detour references an emitted outbound/endpoint.
+    for (final o in byTag.values) {
+      final detour = o['detour'];
+      if (detour != null) expect(byTag.keys, contains(detour));
+    }
+  });
+
+  test('rule-set download_detour: direct/unknown omitted, valid kept', () {
+    SingboxConfigBuilder.settings.extraRuleSets = [
+      {
+        'type': 'remote',
+        'tag': 'direct-set',
+        'format': 'binary',
+        'url': 'https://example.com/direct.srs',
+        'download_detour': 'direct',
+      },
+      {
+        'type': 'remote',
+        'tag': 'gone-set',
+        'format': 'binary',
+        'url': 'https://example.com/gone.srs',
+        'download_detour': 'removed-node',
+      },
+      {
+        'type': 'remote',
+        'tag': 'proxy-set',
+        'format': 'binary',
+        'url': 'https://example.com/proxy.srs',
+        'download_detour': 'urltest',
+      },
+    ];
+    final group = DiversionRulesGroup()
+      ..groupid = 'g'
+      ..name = 'custom'
+      ..ruleSet = ['direct-set', 'gone-set', 'proxy-set'];
+    final route = routeWith(group);
+    final byTag = {
+      for (final d in route.ruleSet) (d as Map)['tag'] as String: d,
+    };
+    expect((byTag['direct-set'] as Map).containsKey('download_detour'),
+        isFalse);
+    expect((byTag['gone-set'] as Map).containsKey('download_detour'),
+        isFalse);
+    expect((byTag['proxy-set'] as Map)['download_detour'], 'urltest');
+    expect(route.warnings.join(), contains('removed-node'));
+  });
+
   test('outbounds with no usable node is an error, not a fake config', () {
     final result = SingboxConfigBuilder.outbounds(
       '',

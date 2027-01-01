@@ -306,6 +306,13 @@ class SingboxConfigBuilder {
     }
     outbound['type'] = type;
     outbound['tag'] = server.tag;
+    // A dialer detour to the empty built-in direct outbound is the
+    // default routing; omit it (same start-time rejection class as
+    // DNS detours, see singbox_dns.dart).
+    final rawDetour = outbound['detour']?.toString() ?? '';
+    if (rawDetour.isEmpty || rawDetour == kOutboundTagDirect) {
+      outbound.remove('detour');
+    }
     if (server.server.isNotEmpty) {
       outbound['server'] = server.server;
     }
@@ -322,12 +329,13 @@ class SingboxConfigBuilder {
 
   static dynamic ntp() {
     if (!settings.ntpEnable) return null;
+    // No detour: NTP goes direct by default, and a detour to the
+    // empty built-in direct outbound is rejected at core start.
     return {
       'enabled': true,
       'server': settings.ntpServer,
       'server_port': settings.ntpPort,
       'interval': '30m',
-      'detour': kOutboundTagDirect,
     };
   }
 
@@ -428,17 +436,18 @@ class SingboxConfigBuilder {
         }
       }
 
-      addGroup(
-        parseGroup(settings.resolverDns, resolverTag, kOutboundTagDirect),
-      );
-      addGroup(
-        parseGroup(settings.directDns, 'dns-direct', kOutboundTagDirect),
-      );
+      // Direct-routed DNS groups get NO detour: a detour to the empty
+      // built-in direct outbound makes official sing-box refuse to
+      // start ("detour to an empty direct outbound makes no sense"),
+      // which `sing-box check` does not catch. Null detour is the
+      // same direct routing.
+      addGroup(parseGroup(settings.resolverDns, resolverTag, null));
+      addGroup(parseGroup(settings.directDns, 'dns-direct', null));
       addGroup(
         parseGroup(
           proxyDnsUrls ?? settings.proxyDns,
           'dns-proxy',
-          detour == kOutboundTagDirect ? kOutboundTagDirect : detour,
+          detour == kOutboundTagDirect ? null : detour,
         ),
       );
       if (settings.dnsProxyResolveMode == 'fakeip') {
@@ -589,6 +598,28 @@ class SingboxConfigBuilder {
     byTag[kOutboundTagDirect] = {'type': 'direct', 'tag': kOutboundTagDirect};
     byTag[kOutboundTagBlock] = {'type': 'block', 'tag': kOutboundTagBlock};
 
+    // Dialer detours (chain/front proxy) must reference an outbound
+    // that is actually in the config. A detour to the empty built-in
+    // direct outbound is default routing and is omitted; a detour to
+    // a removed/renamed node would make the core refuse to start, so
+    // remap renamed variants and drop dangling references instead of
+    // emitting a config that cannot start.
+    final validDetourTags = {...byTag.keys, ...reservedTags};
+    for (final map in byTag.values) {
+      final detour = map['detour']?.toString() ?? '';
+      if (detour.isEmpty) continue;
+      if (detour == kOutboundTagDirect || detour == map['tag']) {
+        map.remove('detour');
+      } else if (!validDetourTags.contains(detour)) {
+        final renamed = variants[detour];
+        if (renamed != null && renamed.isNotEmpty) {
+          map['detour'] = renamed.first;
+        } else {
+          map.remove('detour');
+        }
+      }
+    }
+
     Map<String, dynamic> urltestGroup(String tag, List<String> members) => {
       'type': 'urltest',
       'tag': tag,
@@ -662,6 +693,22 @@ class SingboxConfigBuilder {
       }
       return false;
     });
+    // Same detour audit as outbounds(): no detour to the empty direct
+    // outbound, no dangling detour references.
+    final validDetourTags = {
+      ...remainingTags,
+      ...byTag.keys,
+      kOutboundTagUrltest,
+    };
+    for (final map in result.cast<Map<String, dynamic>>()) {
+      final detour = map['detour']?.toString() ?? '';
+      if (detour.isEmpty) continue;
+      if (detour == kOutboundTagDirect ||
+          detour == map['tag'] ||
+          !validDetourTags.contains(detour)) {
+        map.remove('detour');
+      }
+    }
     return result;
   }
 
@@ -944,6 +991,19 @@ class SingboxConfigBuilder {
             continue;
           }
         }
+        // download_detour to the empty direct outbound is default
+        // routing (omit); a dangling reference would stop the core
+        // from starting, so drop it with a warning.
+        var downloadDetour = definition['download_detour']?.toString() ?? '';
+        if (downloadDetour == kOutboundTagDirect) downloadDetour = '';
+        if (downloadDetour.isNotEmpty &&
+            !knownOutboundTags.contains(downloadDetour)) {
+          route.warnings.add(
+            'rule-set "$entry" download_detour references unknown '
+            'outbound "$downloadDetour", downloading direct instead',
+          );
+          downloadDetour = '';
+        }
         addRuleSetTag(
           registerRuleSet({
             'type': type,
@@ -951,8 +1011,8 @@ class SingboxConfigBuilder {
             'format': definition['format']?.toString() ?? 'binary',
             if (definition['url'] != null) 'url': definition['url'],
             if (definition['path'] != null) 'path': definition['path'],
-            if (definition['download_detour'] != null)
-              'download_detour': definition['download_detour'],
+            if (downloadDetour.isNotEmpty)
+              'download_detour': downloadDetour,
             if (definition['update_interval'] != null)
               'update_interval': definition['update_interval'],
           }),

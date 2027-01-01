@@ -90,6 +90,16 @@ jobs:
           flutter analyze --no-fatal-warnings --no-fatal-infos lib test packages 2>&1 | tee "$RUNNER_TEMP/ci-logs/analyze.txt"
           flutter test 2>&1 | tee "$RUNNER_TEMP/ci-logs/test.txt"
 
+      # check is not enough: a DNS detour to the empty direct
+      # outbound passed check and failed at core start on the phone.
+      # Actually start the official core with the generated config.
+      - name: Verify generated config starts official core
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          (cd "$RUNNER_TEMP/sing-box" && go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$RUNNER_TEMP/sing-box-cli" ./cmd/sing-box)
+          SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-core-start.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-core-start.txt"
+
       - name: Restore release keystore (optional)
         shell: bash
         env:

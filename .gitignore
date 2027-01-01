@@ -96,3 +96,6 @@ notary_log.json
 android/key.properties
 *.jks
 *.keystore
+
+# sing-box cache_file created by local core runs
+cache.db
