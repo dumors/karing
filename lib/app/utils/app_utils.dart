@@ -19,15 +19,44 @@ class AppUtils {
   /// pubspec.yaml.
   static String getBuildinVersion() => '1.2.29.3212';
 
+  /// Normalize a package version/build-number pair to the four-part form
+  /// of [getBuildinVersion].
+  ///
+  /// `flutter build apk --split-per-abi` offsets the Android versionCode
+  /// by an ABI multiple of 1000 (arm64-v8a adds 2000, armeabi-v7a adds
+  /// 1000, x86_64 adds 4000), so pubspec build 3212 installs as
+  /// versionCode 5212 on arm64 and PackageInfo reports buildNumber
+  /// '5212'. The offset is ambiguous on its own (an unsplit 3212 and a
+  /// split 1212+2000 look alike), so it is only stripped when doing so
+  /// lands exactly on the expected build number; anything else is
+  /// returned untouched and the launch check still rejects it.
+  static String normalizePackageVersion(
+    String version,
+    String buildNumber, {
+    String? expectedBuildNumber,
+  }) {
+    if (buildNumber.isEmpty) {
+      return version;
+    }
+    final expected =
+        expectedBuildNumber ?? getBuildinVersion().split('.').last;
+    final build = int.tryParse(buildNumber);
+    final expectedValue = int.tryParse(expected);
+    if (build != null && expectedValue != null && build > expectedValue) {
+      final offset = build - expectedValue;
+      if (offset == 1000 || offset == 2000 || offset == 4000) {
+        return '$version.$expected';
+      }
+    }
+    return '$version.$buildNumber';
+  }
+
   /// Version reported by the installed package, normalized to the same
   /// four-part form as [getBuildinVersion].
   static Future<String> getPackgetVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
-      if (info.buildNumber.isEmpty) {
-        return info.version;
-      }
-      return '${info.version}.${info.buildNumber}';
+      return normalizePackageVersion(info.version, info.buildNumber);
     } catch (_) {
       return '';
     }
