@@ -473,11 +473,11 @@ class VPNService {
     s.directDns = setting.dns.getDirectDns(region, _tunMode);
     s.proxyDns = setting.dns.getProxyDns(region, _tunMode);
     s.dnsProxyResolveMode = setting.dns.proxyResolveMode.name;
-    // Real-site probe: a legacy generate_204 setting is upgraded, a
-    // user-chosen real URL is respected.
-    s.urlTestUrl =
-        setting.urlTest.isEmpty || setting.urlTest.contains('generate_204')
-        ? kRealSiteUrlTestUrl
+    // List/urltest latency target: lightweight by default
+    // (generate_204 class). Real-site proof is the connection
+    // validator's mixed-inbound fetch, not 300+ YouTube HEADs.
+    s.urlTestUrl = setting.urlTest.isEmpty
+        ? 'https://www.gstatic.com/generate_204'
         : setting.urlTest;
     s.proxyAll = setting.proxyAll;
     s.privateDirect = setting.privateDirect;
@@ -719,6 +719,52 @@ class VPNService {
     return null;
   }
 
+  /// Traffic-path probe: real HTTPS GET of [targetUrl] through the
+  /// mixed (rule) inbound — the same path user traffic takes
+  /// (fakeip DNS, route rules, current outbound), with Dart/OS TLS.
+  /// This is the ground truth; clash_api delay false-negatived on
+  /// every node on device while browsing worked.
+  static Future<ProbeResult> _mixedTrafficProbe(
+    String targetUrl,
+    Duration timeout,
+  ) async {
+    final port = SettingManager.getConfig().proxy.mixedRulePort;
+    final client = HttpClient()
+      ..connectionTimeout = timeout
+      ..findProxy = (uri) => 'PROXY 127.0.0.1:$port';
+    final started = DateTime.now();
+    try {
+      final req = await client
+          .getUrl(Uri.parse(targetUrl))
+          .timeout(timeout);
+      req.headers.set(HttpHeaders.userAgentHeader, 'EasyLink/1.2.29');
+      final resp = await req.close().timeout(timeout);
+      // Drain a bounded prefix so a stalled body cannot hang us.
+      var read = 0;
+      await for (final chunk in resp.timeout(timeout)) {
+        read += chunk.length;
+        if (read > 65536) break;
+      }
+      final ms = DateTime.now().difference(started).inMilliseconds;
+      if (resp.statusCode < 500) {
+        return ProbeResult.success('实际流量', targetUrl, ms);
+      }
+      return ProbeResult.failure(
+        '实际流量',
+        targetUrl,
+        'mixed inbound GET $targetUrl -> HTTP ${resp.statusCode}',
+      );
+    } catch (e) {
+      return ProbeResult.failure(
+        '实际流量',
+        targetUrl,
+        'mixed inbound GET $targetUrl failed: $e',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Default probe: official clash_api delay against a real site.
   /// Per-outbound, so diversion rules cannot fake a pass.
   static Future<ProbeResult> _clashApiProbe(
@@ -760,7 +806,11 @@ class VPNService {
 
   /// Build the validation request for the effective final outbound.
   static Future<ValidationRequest> _validationRequest() async {
-    final target = SingboxConfigBuilder.settings.urlTestUrl;
+    final settingUrlTest = SettingManager.getConfig().urlTest;
+    final target =
+        settingUrlTest.isEmpty || settingUrlTest.contains('generate_204')
+        ? kRealSiteUrlTestUrl
+        : settingUrlTest;
     final classifyTarget = target.contains('youtube.com')
         ? 'https://www.google.com/'
         : kRealSiteUrlTestUrl;
@@ -894,6 +944,9 @@ class VPNService {
       final request = await _validationRequest();
       final validator = ConnectionValidator(
         probe: validationProbeOverride ?? _clashApiProbe,
+        trafficProbe: validationProbeOverride != null
+            ? null
+            : _mixedTrafficProbe,
         pin: _pinCandidate,
         onAttempt: (attempt) => Log.i('real-site validation: $attempt'),
       );
@@ -920,7 +973,7 @@ class VPNService {
       if (outcome.category == ConnectionFailureCategory.coreNotRunning) {
         await FlutterVpnService.stop();
         _setState(FlutterVpnServiceState.disconnected);
-        return ReturnResultError('${outcome.message}$logTail');
+        return ReturnResultError('[核心未启动]$logTail\n详情：${outcome.message}');
       }
       // Probe failure is not proof traffic cannot flow (the probe
       // target may be exit-blocked, or the probe path itself may be
@@ -929,10 +982,14 @@ class VPNService {
       // distinct unverified state, reason + core log shown, user can
       // try real browsing or tap disconnect.
       _setState(FlutterVpnServiceState.connectedUnverified);
+      // Core log FIRST, right after the headline: it carries the
+      // real dial/DNS error, and the dialog is screenshotted for
+      // diagnosis — burying it after the candidate list meant it
+      // never made it into the screenshot.
       return ReturnResultError(
-        '${outcome.message}\n'
-        '核心保持运行但未验证通过（状态显示为未验证，不是已连接）：'
-        '可以试开网站，或点开关断开。$logTail',
+        '[未验证通过] 核心保持运行但未验证通过'
+        '（状态显示为未验证，不是已连接）：可以试开网站，或点开关断开。'
+        '$logTail\n详情：${outcome.message}',
       );
     } finally {
       _validating = false;

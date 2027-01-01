@@ -212,4 +212,34 @@ run_variant() {
 run_variant "ws-tls" "$WORK/client.json" 13057 13067 "CF 节点 [rig]"
 run_variant "ws-plain" "$WORK/client-plain.json" 13058 13077 "CF plain [rig]"
 
-echo "verify-delay: OK (parse -> generate -> core start -> delay -> mixed request, ws+tls and plain ws)"
+# Variant 3: the on-device false-negative shape. Without the rig CA
+# in the core's cert store, clash_api delay (Go TLS, background
+# context, no injected store) fails for every node, while real
+# traffic through the mixed inbound still flows. This is why
+# connection validation now probes the traffic path first and
+# treats delay as auxiliary only.
+echo "== variant: delay-false-negative (no CA in core store)"
+mkdir -p "$WORK/run-noca"
+(cd "$WORK/run-noca" && exec "$SING_BOX_BIN" run -c "$WORK/client.json") \
+  >"$WORK/client-noca.log" 2>&1 &
+noca_pid=$!
+PIDS+=($noca_pid)
+ok=0
+for _ in $(seq 1 40); do
+  if curl -s -m 2 -H "Authorization: Bearer test-secret" \
+      "http://127.0.0.1:13057/version" >/dev/null 2>&1; then
+    ok=1; break
+  fi
+  sleep 0.5
+done
+[ "$ok" = 1 ] || fail_with_logs "noca: clash_api never came up"
+if delay_check 13057 "CF 节点 [rig]"; then
+  fail_with_logs "noca: delay unexpectedly succeeded without CA"
+fi
+echo "delay[node] failed as expected (false negative)"
+mixed_check 13067 \
+  || fail_with_logs "noca: mixed traffic failed too (not a false negative)"
+kill "$noca_pid" 2>/dev/null || true
+echo "variant delay-false-negative: OK (delay fails, traffic flows)"
+
+echo "verify-delay: OK (parse -> generate -> core start -> delay -> mixed request, ws+tls and plain ws, delay false-negative shape)"

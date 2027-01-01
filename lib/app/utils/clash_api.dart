@@ -1,9 +1,11 @@
 // Client for the official sing-box experimental.clash_api.
 //
 // Honesty rules (PLAN.md §3.5/§6.3):
-// * Delay checks probe a real site. A generate_204 target passed in by
-//   legacy settings is replaced: reaching gstatic does not prove the
-//   sites the user actually opens will load.
+// * Delay checks are a lightweight reachability/latency signal for
+//   the node list (generate_204 class target). Real-site proof is
+//   the connection validator's job (mixed-inbound HTTPS fetch);
+//   forcing every one of 300+ nodes through a YouTube HEAD made
+//   almost all of them report failure on device.
 // * Where official clash_api has no equivalent of a modified-core
 //   private endpoint (per-outbound HTTP request, outbound/rule query,
 //   remote rule-set state), the method returns an explicit error
@@ -52,12 +54,11 @@ class ClashApi {
 
   static Future<String> getSecret() async => secret;
 
-  static String _realTarget(String? targetUrl) {
-    if (targetUrl == null ||
-        targetUrl.isEmpty ||
-        targetUrl.contains('generate_204')) {
-      return kRealSiteUrlTestUrl;
-    }
+  static const String kLatencyTestUrl =
+      'https://www.gstatic.com/generate_204';
+
+  static String _delayTarget(String? targetUrl) {
+    if (targetUrl == null || targetUrl.isEmpty) return kLatencyTestUrl;
     return targetUrl;
   }
 
@@ -96,7 +97,7 @@ class ClashApi {
     int timeoutSec, {
     String? targetUrl,
   }) async {
-    final url = Uri.encodeQueryComponent(_realTarget(targetUrl));
+    final url = Uri.encodeQueryComponent(_delayTarget(targetUrl));
     final timeoutMs = (timeoutSec <= 0 ? 15 : timeoutSec) * 1000;
     final result = await _request(
       controlPort,
@@ -116,7 +117,7 @@ class ClashApi {
       final message = decoded['message']?.toString() ?? body;
       return ReturnResult(
         error: ReturnResultError(
-          'delay test for "$tag" against ${_realTarget(targetUrl)} failed: $message',
+          'delay test for "$tag" against ${_delayTarget(targetUrl)} failed: $message',
         ),
       );
     } catch (_) {
@@ -164,7 +165,7 @@ class ClashApi {
     String groupTag = kOutboundTagUrltest,
     int timeoutSec = 15,
   }) async {
-    final url = Uri.encodeQueryComponent(kRealSiteUrlTestUrl);
+    final url = Uri.encodeQueryComponent(kLatencyTestUrl);
     final result = await _request(
       controlPort,
       'GET',

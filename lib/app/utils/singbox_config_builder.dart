@@ -183,7 +183,7 @@ class SingboxBuilderSettings {
   // fakeip / proxy / direct
   String dnsProxyResolveMode = 'fakeip';
 
-  String urlTestUrl = kRealSiteUrlTestUrl;
+  String urlTestUrl = 'https://www.gstatic.com/generate_204';
   String urlTestInterval = '3m';
   int urlTestTolerance = 50;
   String urlTestIdleTimeout = '30m';
@@ -299,11 +299,21 @@ class SingboxConfigBuilder {
         final key = k.toString();
         if (_internalRawKeys.contains(key)) return;
         if (v == null) return;
-        outbound[key] = v;
+        // Deep copy nested maps/lists: normalization below must not
+        // mutate the persisted raw in place.
+        outbound[key] = (v is Map || v is List)
+            ? jsonDecode(jsonEncode(v))
+            : v;
       });
     } else {
       outbound = {};
     }
+    // Re-normalize at generation time: subscriptions imported by an
+    // older build keep their old parsed raw across upgrades, so
+    // parser-only fixes (SNI<->WS Host fill, ALPN h2 removal, ws
+    // ?ed= extraction) never reach those nodes. Generation is the
+    // one path every stored node passes through.
+    ProxyConfUtils.normalizeTransportTls(outbound);
     outbound['type'] = type;
     outbound['tag'] = server.tag;
     // A dialer detour to the empty built-in direct outbound is the

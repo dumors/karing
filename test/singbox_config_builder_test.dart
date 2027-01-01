@@ -156,9 +156,10 @@ void main() {
         outboundsJson.firstWhere((o) => o['type'] == 'urltest') as Map;
     expect(urltest['tag'], kOutboundTagUrltest);
     expect(urltest['outbounds'], contains('vless-test'));
-    // Real site, not a generate_204 connectivity probe.
-    expect(urltest['url'], kRealSiteUrlTestUrl);
-    expect(urltest['url'], isNot(contains('generate_204')));
+    // Lightweight latency target for the group/list; real-site
+    // proof is the connection validator's traffic probe, not
+    // hundreds of YouTube HEADs (on device that failed ~all nodes).
+    expect(urltest['url'], 'https://www.gstatic.com/generate_204');
     expect(urltest['interval'], isNotEmpty);
     expect(urltest['tolerance'], isA<int>());
     expect(

@@ -2007,7 +2007,7 @@ class SettingConfig {
   }
 
   static int maxLatencyCheckConcurrency() {
-    return PlatformUtils.isPC() ? 20 : 10;
+    return PlatformUtils.isPC() ? 20 : 6;
   }
 }
 

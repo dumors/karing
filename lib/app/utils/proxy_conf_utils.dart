@@ -1092,6 +1092,12 @@ class ProxyConfUtils {
   /// (the upgrade needs HTTP/1.1), and panels encode ws early data
   /// as `?ed=2048` inside the path, which sing-box wants as
   /// max_early_data with a clean path.
+  /// Public entry so config generation can re-normalize nodes that
+  /// were parsed and persisted by an older build (stored raw never
+  /// passes through the parser again on upgrade).
+  static void normalizeTransportTls(Map<String, dynamic> raw) =>
+      _normalizeTransportTls(raw);
+
   static void _normalizeTransportTls(Map<String, dynamic> raw) {
     final transport = raw['transport'];
     if (transport is! Map) return;

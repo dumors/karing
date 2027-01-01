@@ -148,6 +148,18 @@ typedef RealSiteProbe =
 /// or an error detail string.
 typedef PinCandidate = Future<String?> Function(String tag);
 
+/// Probe the *actual traffic path* (mixed inbound HTTPS fetch of
+/// [targetUrl], tag-agnostic). On device the clash_api delay path
+/// false-negatived on every node while real traffic flowed (delay
+/// dials the hostname through the outbound with Go's TLS stack and
+/// no injected cert store on Android libbox; browser traffic uses
+/// fakeip + the app/OS TLS stack). The traffic probe is therefore
+/// tried first: if the real path opens the real site, that is the
+/// ground truth the user cares about. Per-candidate delay remains
+/// the fallback for walking candidates when traffic fails.
+typedef TrafficProbe =
+    Future<ProbeResult> Function(String targetUrl, Duration timeout);
+
 enum ValidationMode {
   /// urltest auto-select: walk candidates, switch on failure.
   auto,
@@ -294,6 +306,7 @@ class ValidationOutcome {
 class ConnectionValidator {
   ConnectionValidator({
     required this.probe,
+    this.trafficProbe,
     this.pin,
     Future<void> Function(Duration)? sleep,
     DateTime Function()? now,
@@ -302,6 +315,7 @@ class ConnectionValidator {
        _now = now ?? DateTime.now;
 
   final RealSiteProbe probe;
+  final TrafficProbe? trafficProbe;
 
   /// Required in auto mode to switch candidates; when null, a passing
   /// candidate that is not the current pick is still reported ok but
@@ -360,6 +374,33 @@ class ConnectionValidator {
     }
 
     final options = request.options;
+
+    // Ground truth first: does the real traffic path open the real
+    // site right now? (See TrafficProbe.) A pass here means the
+    // user can browse, whatever per-node delay says.
+    if (trafficProbe != null && !cancelled()) {
+      final traffic = await trafficProbe!(
+        request.targetUrl,
+        options.perProbeTimeout,
+      );
+      attempts.add(traffic);
+      onAttempt?.call(traffic);
+      if (cancelled()) return _cancelled(attempts);
+      if (traffic.ok) {
+        return ValidationOutcome(
+          ok: true,
+          validatedTag: request.currentPick ?? request.candidates.first,
+          attempts: attempts,
+          message:
+              '真实站点验证通过：实际流量已打开 ${request.targetUrl}'
+              '（${traffic.delayMs}ms）',
+        );
+      }
+      if (traffic.category == ConnectionFailureCategory.coreNotRunning) {
+        return _failure(request, attempts, traffic.category);
+      }
+    }
+
     final limit = request.mode == ValidationMode.auto
         ? options.maxCandidates
         : 1;
@@ -485,14 +526,27 @@ class ConnectionValidator {
     final category =
         forcedCategory ??
         _headlineCategory(failures.map((a) => a.category).toList());
+    // Truncate hard: this message is shown in a phone dialog and
+    // screenshotted back for diagnosis. Listing every candidate with
+    // its full generic detail pushed the core log (the part that
+    // names the real dial error) off the screen. Show at most 3
+    // candidates, detail clipped, and count the rest.
     final perCandidate = <String>[];
     final seenTags = <String>{};
+    var uniqueFailures = 0;
     for (final failure in failures) {
       if (!seenTags.add(failure.tag)) continue;
+      uniqueFailures++;
+      if (perCandidate.length >= 3) continue;
+      var detail = failure.detail.trim();
+      if (detail.length > 140) detail = '${detail.substring(0, 140)}…';
       perCandidate.add(
         '${failure.tag}: ${failure.category?.label ?? '失败'}'
-        '${failure.detail.isEmpty ? '' : ' (${failure.detail})'}',
+        '${detail.isEmpty ? '' : ' ($detail)'}',
       );
+    }
+    if (uniqueFailures > perCandidate.length) {
+      perCandidate.add('…等共 $uniqueFailures 个候选节点全部未通过');
     }
     final modeHint = switch (request.mode) {
       ValidationMode.manual => '手动选择的节点未通过验证，未擅自换节点。',
