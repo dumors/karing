@@ -135,6 +135,12 @@ class ProxyFilter {
 class RemoteContent {
   String text = '';
   Map<String, String> headers = {};
+
+  /// HTTP status of the download that produced [text] (0 = not HTTP).
+  int statusCode = 0;
+
+  /// Content-Type of the download, for diagnostics.
+  String contentType = '';
 }
 
 /// Collects non-fatal conversion problems (unsupported nodes/rules)
@@ -1501,9 +1507,22 @@ class ProxyConfUtils {
     SubscriptionLinkType hint = SubscriptionLinkType.unknown,
     String groupid = '',
   }) {
-    final text = content.trim();
+    // Strip BOM(s) panels/CDNs sometimes prepend; trim() alone does
+    // not reliably remove U+FEFF.
+    var text = content;
+    while (text.startsWith('\uFEFF')) {
+      text = text.substring(1);
+    }
+    text = text.trim();
     if (text.isEmpty) {
       throw const FormatException('subscription content is empty');
+    }
+    if (_looksLikeHtml(text)) {
+      throw const FormatException(
+        '服务器返回的是网页不是订阅内容，可能需要换 User-Agent，'
+        '或订阅链接已失效 (server returned an HTML page, not a '
+        'subscription; try another User-Agent or check the link)',
+      );
     }
     switch (hint) {
       case SubscriptionLinkType.clash:
@@ -1537,8 +1556,12 @@ class ProxyConfUtils {
     if (text.contains('[Interface]') && text.contains('[Peer]')) {
       return _parseWireGuardConf(text, groupid);
     }
-    if (RegExp(r'(^|\n)\s*proxies\s*:').hasMatch(text) ||
-        RegExp(r'(^|\n)\s*proxy-groups\s*:').hasMatch(text)) {
+    // Clash YAML: keys may be quoted ("proxies": / 'proxies':) and
+    // need not be the first line (document markers, comments, other
+    // top-level keys before them are all common in panel output).
+    if (RegExp(
+      r'''(^|\n)\s*["']?(proxies|proxy-groups|proxy-providers)["']?\s*:''',
+    ).hasMatch(text)) {
       return _parseClash(text, groupid);
     }
     // Share links, possibly base64-wrapped as a whole.
@@ -1548,10 +1571,34 @@ class ProxyConfUtils {
     if (decoded != null && decoded.trim() != text) {
       return parseContent(decoded, groupid: groupid);
     }
+    // Some panels URL-encode the whole body.
+    if (text.contains('%') && !text.contains('://')) {
+      try {
+        final unescaped = Uri.decodeComponent(text);
+        if (unescaped != text) {
+          return parseContent(unescaped, groupid: groupid);
+        }
+      } catch (_) {
+        // Not URL-encoded after all; fall through to the error below.
+      }
+    }
     throw const FormatException(
       'subscription content not recognized: expected vless/vmess/'
       'trojan/ss links, base64 subscription, Clash YAML or sing-box JSON',
     );
+  }
+
+  /// True when [text] is an HTML page (panel login/error page served
+  /// to an unrecognized User-Agent) rather than subscription data.
+  static bool _looksLikeHtml(String text) {
+    final head = text.length > 512 ? text.substring(0, 512) : text;
+    final lower = head.toLowerCase();
+    return lower.startsWith('<!doctype html') ||
+        lower.startsWith('<html') ||
+        (lower.startsWith('<') &&
+            (lower.contains('<head') ||
+                lower.contains('<body') ||
+                lower.contains('<title')));
   }
 
   static dynamic _tryJson(String text) {
@@ -1647,6 +1694,18 @@ class ProxyConfUtils {
     final result = SubscriptionParseResult()
       ..detectedType = SubscriptionLinkType.clash;
     final proxies = doc['proxies'];
+    if ((proxies is! YamlList || proxies.isEmpty) &&
+        doc['proxy-providers'] != null) {
+      // Provider-only Clash configs carry no nodes inline; fetching
+      // each provider is not implemented, say so instead of the
+      // generic "no usable server".
+      throw const FormatException(
+        'Clash 配置只有 proxy-providers、没有内嵌 proxies 节点，'
+        '当前版本不支持拉取 provider，请换 User-Agent 让面板下发'
+        '完整节点列表 (Clash config has proxy-providers only, '
+        'no inline proxies)',
+      );
+    }
     if (proxies is YamlList) {
       for (final entry in proxies) {
         if (entry is! YamlMap) continue;
