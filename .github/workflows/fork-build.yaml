@@ -84,6 +84,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/ci-logs"
+          # cnativeapi native-assets hook needs GTK/X11 dev packages
+          sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libx11-dev libxi-dev pkg-config
           flutter pub get 2>&1 | tee "$RUNNER_TEMP/ci-logs/pub-get.txt"
           flutter analyze --no-fatal-warnings --no-fatal-infos lib test packages 2>&1 | tee "$RUNNER_TEMP/ci-logs/analyze.txt"
           flutter test 2>&1 | tee "$RUNNER_TEMP/ci-logs/test.txt"
