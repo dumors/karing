@@ -9,6 +9,8 @@ name: fork-build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [dev]
 
 concurrency:
   group: fork-build-${{ github.ref }}
@@ -48,8 +50,9 @@ jobs:
       - name: Install Android platform/build-tools/NDK
         shell: bash
         run: |
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358" || \
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          # compileSdk is android-37.2; gomobile AAR packaging also
+          # needs the android-24 platform (androidapi 24).
+          sdkmanager "platforms;android-37.2" "platforms;android-24" "build-tools;37.0.0" "ndk;28.2.13676358"
 
       - name: Build libbox AAR (official sing-box, arm64)
         shell: bash

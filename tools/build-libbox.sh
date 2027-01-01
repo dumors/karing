@@ -49,8 +49,10 @@ java -version 2>&1 | grep -q 'version "17' || {
   echo "ANDROID_HOME/ANDROID_SDK_ROOT must point at the Android SDK" >&2; exit 1;
 }
 
-go install golang.org/x/mobile/cmd/gomobile@latest
-go install golang.org/x/mobile/cmd/gobind@latest
+# sing-box needs the sagernet gomobile fork (upstream x/mobile has no
+# -libname flag); version pinned to sing-box v1.14.13's Makefile.
+go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
+go install github.com/sagernet/gomobile/cmd/gobind@v0.1.13
 export PATH="$(go env GOPATH)/bin:$PATH"
 gomobile init
 
