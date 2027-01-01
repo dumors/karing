@@ -68,7 +68,10 @@ jobs:
           GOFLAGS: -p=2
           GOMAXPROCS: '2'
           GOMEMLIMIT: 6GiB
-        run: bash tools/build-libbox.sh
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          bash tools/build-libbox.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/libbox.txt"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
