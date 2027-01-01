@@ -45,14 +45,14 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android platform/build-tools/NDK
         shell: bash
         run: |
-          # compileSdk is android-37.2; gomobile AAR packaging also
-          # needs the android-24 platform (androidapi 24).
+          # Use the runner's preinstalled Android SDK (setup-android
+          # action appears broken); compileSdk is android-37.2 and
+          # gomobile AAR packaging also needs android-24 platform.
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME"
           mkdir -p "$RUNNER_TEMP/ci-logs"
           sdkmanager --list > "$RUNNER_TEMP/ci-logs/sdkmanager-list.txt" 2>&1 || true
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
