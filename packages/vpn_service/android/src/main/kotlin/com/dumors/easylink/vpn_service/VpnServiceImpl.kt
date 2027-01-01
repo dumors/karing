@@ -293,16 +293,14 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
 
     // ---- CommandServerHandler ----
 
-    override fun serviceStop(): Exception? {
+    override fun serviceStop() {
         executor.execute { stopCore() }
-        return null
     }
 
-    override fun serviceReload(): Exception? {
+    override fun serviceReload() {
         val configPath = currentConfigPath ?: savedConfigPath()
-            ?: return Exception("no config to reload")
+            ?: throw Exception("no config to reload")
         executor.execute { startCore(configPath) }
-        return null
     }
 
     override fun getSystemProxyStatus(): SystemProxyStatus {
@@ -312,11 +310,13 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
         return status
     }
 
-    override fun setSystemProxyEnabled(enabled: Boolean): Exception? =
-        Exception("system proxy is not available on Android; use TUN mode")
+    override fun setSystemProxyEnabled(enabled: Boolean) {
+        throw Exception("system proxy is not available on Android; use TUN mode")
+    }
 
-    override fun triggerNativeCrash(): Exception? =
-        Exception("native crash trigger is disabled in EasyLink")
+    override fun triggerNativeCrash() {
+        throw Exception("native crash trigger is disabled in EasyLink")
+    }
 
     override fun writeDebugMessage(message: String) {
         android.util.Log.d("EasyLinkCore", message)
@@ -331,9 +331,8 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
-    override fun autoDetectInterfaceControl(fd: Int): Exception? {
-        return if (protect(fd)) null
-        else Exception("VpnService.protect($fd) failed")
+    override fun autoDetectInterfaceControl(fd: Int) {
+        if (!protect(fd)) throw Exception("VpnService.protect($fd) failed")
     }
 
     override fun openTun(options: TunOptions): Int {
@@ -440,18 +439,12 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
         throw Exception("connection owner lookup is not implemented on Android")
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener): Exception? {
-        return try {
-            networkMonitor?.start(listener)
-            null
-        } catch (e: Exception) {
-            e
-        }
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        networkMonitor?.start(listener)
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener): Exception? {
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         networkMonitor?.stop()
-        return null
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -532,22 +525,25 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun clearDNSCache() {}
 
-    override fun sendNotification(notification: LibboxNotification): Exception? =
-        Exception("core notifications are not shown on Android")
+    override fun sendNotification(notification: LibboxNotification) {
+        throw Exception("core notifications are not shown on Android")
+    }
 
-    override fun cancelNotification(identifier: String, typeID: Int): Exception? = null
+    override fun cancelNotification(identifier: String, typeID: Int) {}
 
-    override fun startNeighborMonitor(listener: NeighborUpdateListener): Exception? =
-        Exception("neighbor monitor is not available on Android")
+    override fun startNeighborMonitor(listener: NeighborUpdateListener) {
+        throw Exception("neighbor monitor is not available on Android")
+    }
 
-    override fun closeNeighborMonitor(listener: NeighborUpdateListener): Exception? = null
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener) {}
 
     override fun registerMyInterface(name: String) {}
 
     override fun usePlatformShell(): Boolean = false
 
-    override fun checkPlatformShell(): Exception? =
-        Exception("platform shell is not available on Android")
+    override fun checkPlatformShell() {
+        throw Exception("platform shell is not available on Android")
+    }
 
     override fun openShellSession(
         user: PlatformUser,
