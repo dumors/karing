@@ -20,6 +20,10 @@ class ListViewMultiPartsBuilder {
       child: separator
           ? ListView.separated(
               controller: controller,
+              // 326+280 node lists: pre-build a screenful ahead for
+              // smooth flings, but don't keep every tile alive.
+              cacheExtent: 1200,
+              addAutomaticKeepAlives: false,
               itemCount: parts.length,
               itemBuilder: (BuildContext context, int index) {
                 if (index >= parts.length) {
@@ -37,6 +41,8 @@ class ListViewMultiPartsBuilder {
             )
           : ListView.builder(
               controller: controller,
+              cacheExtent: 1200,
+              addAutomaticKeepAlives: false,
               itemCount: parts.length,
               itemBuilder: (BuildContext context, int index) {
                 if (index >= parts.length) {

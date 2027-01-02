@@ -77,6 +77,30 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
     }
   }
 
+  Future<void> _oneTapSetup() async {
+    await _runBusy(() async {
+      final pool = _setting.exitPool;
+      final notes = <String>[];
+      if (!pool.homeEnabled || pool.homeSlots.isEmpty) {
+        final e = await ServiceGroupEngine.refreshHomeExits(
+          keepAlive: false,
+        );
+        if (e != null) notes.add('家宽：$e');
+      }
+      if (!pool.masqueFreeRegistered) {
+        final e = await ServiceGroupEngine.registerFreeMasque();
+        if (e != null) notes.add('MASQUE：$e');
+      }
+      if (pool.warpFree == null) {
+        final e = await ServiceGroupEngine.registerFreeWarp();
+        if (e != null) notes.add('WARP：$e');
+      }
+      await ServiceGroupEngine.refreshAll(manual: true);
+      _markDirty();
+      return notes.isEmpty ? null : '部分未完成：${notes.join('；')}';
+    }, '一键设置完成，已按最新测速选择出口');
+  }
+
   @override
   Widget build(BuildContext context) {
     final pool = _setting.exitPool;
@@ -104,6 +128,17 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
             'YouTube/PornHub/Eporner 全出口竞速、以持续带宽为准、不频繁换节点。'
             '域名、地区、偏好建好后也能改，保存即生效。'
             '连接后会自动测带宽选最快，不用手动测；右上角按钮只是可选的立即重测。',
+          ),
+          const SizedBox(height: 12),
+          // One tap does the whole setup a new user needs: home
+          // exits on, free MASQUE + free WARP registered (skipped
+          // when already done), then measure and pick fastest.
+          // Team login / Proton import stay manual below (they
+          // need the user's own account).
+          FilledButton.icon(
+            icon: const Icon(Icons.auto_fix_high),
+            label: const Text('一键自动设置（开家宽＋注册 MASQUE/WARP＋选最快）'),
+            onPressed: _busy ? null : _oneTapSetup,
           ),
           if (_progress.isNotEmpty) ...[
             const SizedBox(height: 12),

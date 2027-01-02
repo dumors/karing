@@ -346,7 +346,12 @@ jobs:
           the core/ folder. Keep the core/ folder next to EasyLink.exe.
           EOF
           ls -R | head -50
-          powershell -NoProfile -Command 'Compress-Archive -Path * -DestinationPath "$env:RUNNER_TEMP\easylink-windows-amd64-v0.0.1.zip" -Force'
+          cd "$GITHUB_WORKSPACE"
+          # NOT Compress-Archive: it writes backslash entry names
+          # (core\sing-box.exe) which Windows Explorer rejects as
+          # an invalid zip (user hit this 2027-01-02). The script
+          # writes forward-slash entries and verifies the archive.
+          python tools/package-windows-zip.py build/windows/x64/runner/Release "$RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip"
           ls -lh "$RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip"
 
       - name: Upload Windows amd64 artifact

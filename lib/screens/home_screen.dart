@@ -633,7 +633,8 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     if (!Platform.isAndroid) {
       return;
     }
-    const Duration duration = Duration(seconds: 1);
+    // 2s is plenty for VPN state; 1s polling only burned battery.
+    const Duration duration = Duration(seconds: 2);
     _timerStateChecker ??= Timer.periodic(duration, (timer) async {
       if (AppLifecycleStateNofity.isPaused()) {
         return;
@@ -676,7 +677,7 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
       return;
     }
 
-    _timerCurrentUrltest ??= Timer.periodic(const Duration(seconds: 1), (
+    _timerCurrentUrltest ??= Timer.periodic(const Duration(seconds: 3), (
       timer,
     ) async {
       bool started = await VPNService.getStarted();

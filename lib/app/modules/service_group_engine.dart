@@ -545,6 +545,9 @@ class ServiceGroupEngine {
     }
     final collapsed = _collapseSamples >= 2;
     if (collapsed) _collapseSamples = 0;
+    // Healthy 4K playback (>=20Mbps sustained): sticky, zero
+    // probes this tick — never steal playback bandwidth or battery.
+    if (!collapsed && _throughputMbps >= kStreamingGoodMbps) return;
     await verifyHomeSlots();
     for (final planGroup in plan.groups) {
       final currentTag = await _currentPickOf(planGroup);
