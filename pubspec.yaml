@@ -2,7 +2,7 @@ name: karing
 description: karing
 
 publish_to: none 
-version: 0.0.1+3217
+version: 0.0.1+3218
 environment:
   sdk: ">=3.12.2 <4.0.0"
   flutter: ">=3.50.0"
@@ -263,3 +263,10 @@ parts: #linux flutter_secure_storage
       - libsecret-1-0
       - libjsoncpp-dev
       - gnome-keyring
+
+# EasyLink ships Android/Windows only; cnativeapi's Linux build hook
+# needs X11/Xi dev packages and blocks `flutter test` on Linux/CI.
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [linux]

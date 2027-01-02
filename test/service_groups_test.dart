@@ -324,4 +324,82 @@ void main() {
       expect(ProbeBudget.bandwidthCapBytes, lessThanOrEqualTo(4 * 1024 * 1024));
     });
   });
+
+  group('composite score + status truth (2027-01-02 real device)', () {
+    ServiceGroup copilot() =>
+        defaultServiceGroups().firstWhere((g) => g.id == 'copilot');
+    ServiceGroup youtube() =>
+        defaultServiceGroups().firstWhere((g) => g.id == 'youtube');
+
+    test('662ms current is replaced by steadier 200ms candidate', () {
+      final decision = decideGroupSwitch(
+        group: youtube(),
+        currentTag: 'slow',
+        scores: const [
+          ExitScore(
+            tag: 'slow',
+            kind: ExitKind.subscription,
+            latencyMs: 662,
+            successes: 1,
+            failures: 2,
+          ),
+          ExitScore(
+            tag: 'fast',
+            kind: ExitKind.subscription,
+            latencyMs: 200,
+            bandwidthMbps: 30,
+            successes: 5,
+          ),
+        ],
+        cooldownActive: true, // clear degradation exempt from cooldown
+      );
+      expect(decision.shouldSwitch, isTrue);
+      expect(decision.targetTag, 'fast');
+    });
+
+    test('flaky 90ms loses to steady 250ms on composite cost', () {
+      final ranked = rankScores(copilot(), const [
+        ExitScore(
+          tag: 'flaky',
+          kind: ExitKind.home,
+          latencyMs: 90,
+          failures: 4,
+          successes: 1,
+        ),
+        ExitScore(
+          tag: 'steady',
+          kind: ExitKind.home,
+          latencyMs: 250,
+          successes: 9,
+        ),
+      ]);
+      expect(ranked.first.tag, 'steady');
+    });
+
+    test('home verified + Proton missing = ok, not red', () {
+      final eval = evaluateGroupStatus(currentAlive: true, streaming: false);
+      expect(eval.ok, isTrue);
+      expect(eval.warn, isFalse);
+    });
+
+    test('dead/unverified current = not ok; streaming unknown bw warns', () {
+      expect(
+        evaluateGroupStatus(currentAlive: false, streaming: false).ok,
+        isFalse,
+      );
+      final streaming = evaluateGroupStatus(
+        currentAlive: true,
+        streaming: true,
+      );
+      expect(streaming.ok, isTrue);
+      expect(streaming.warn, isTrue);
+      final good = evaluateGroupStatus(
+        currentAlive: true,
+        streaming: true,
+        bandwidthMbps: 40,
+      );
+      expect(good.ok, isTrue);
+      expect(good.warn, isFalse);
+    });
+  });
 }

@@ -18,14 +18,14 @@ class AppUtils {
   static String getDisplayVersion() => '0.0.1';
 
   /// Version baked into this build, in the four-part form
-  /// `major.minor.patch.build` (pubspec `0.0.1+3217`). The launch check
+  /// `major.minor.patch.build` (pubspec `0.0.1+3218`). The launch check
   /// compares it against [getPackgetVersion], so bump both together with
   /// pubspec.yaml. The build number keeps increasing monotonically
   /// (3213, 3214, ...) even though the display version restarted:
   /// Android versionCode must never go backwards, and with the
   /// split-per-abi offsets build 3216 installs as versionCode 5216
   /// on arm64 and 4216 on armv7.
-  static String getBuildinVersion() => '0.0.1.3217';
+  static String getBuildinVersion() => '0.0.1.3218';
 
   /// Normalize a package version/build-number pair to the four-part form
   /// of [getBuildinVersion].

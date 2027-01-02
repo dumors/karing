@@ -164,7 +164,10 @@ enum ValidationMode {
   /// urltest auto-select: walk candidates, switch on failure.
   auto,
 
-  /// User picked this exact node: never switch behind their back.
+  /// User picked this exact node: try it first; if it is dead, fall
+  /// back to the auto candidates and SAY so (real-device: a manual
+  /// node timed out and traffic stayed pinned to the dead node).
+  /// Never silently, never stuck.
   manual,
 
   /// User picked direct: validate direct, never switch.
@@ -277,6 +280,7 @@ class ValidationOutcome {
     this.pinned = false,
     this.skipped = false,
     this.cancelled = false,
+    this.fellBack = false,
     this.category,
     this.attempts = const [],
     this.message = '',
@@ -295,6 +299,9 @@ class ValidationOutcome {
   final bool skipped;
 
   final bool cancelled;
+
+  /// Manual pick was dead and a fallback candidate took over.
+  final bool fellBack;
   final ConnectionFailureCategory? category;
   final List<ProbeResult> attempts;
 
@@ -401,7 +408,9 @@ class ConnectionValidator {
       }
     }
 
-    final limit = request.mode == ValidationMode.auto
+    final limit =
+        request.mode == ValidationMode.auto ||
+            request.mode == ValidationMode.manual
         ? options.maxCandidates
         : 1;
     final candidates = request.candidates.take(limit).toList();
@@ -433,18 +442,24 @@ class ConnectionValidator {
       // candidate: if urltest's current pick is someone else (or
       // unknown), pin the group to the winner and re-probe after the
       // reload, so "connected" describes the real traffic path.
+      final fellBack =
+          request.mode == ValidationMode.manual &&
+          tag != request.candidates.first;
       final needsPin =
-          request.mode == ValidationMode.auto &&
+          (request.mode == ValidationMode.auto || fellBack) &&
           pin != null &&
           request.currentPick != tag;
       if (!needsPin) {
         return ValidationOutcome(
           ok: true,
           validatedTag: tag,
+          fellBack: fellBack,
           attempts: attempts,
-          message:
-              '真实站点验证通过：$tag 打开 ${request.targetUrl}'
-              '（${result.delayMs}ms）',
+          message: fellBack
+              ? '手动选择的节点已失效，已自动切换到 $tag 并验证通过'
+                    '（${result.delayMs}ms）'
+              : '真实站点验证通过：$tag 打开 ${request.targetUrl}'
+                    '（${result.delayMs}ms）',
         );
       }
       final pinError = await pin!(tag);
@@ -473,10 +488,13 @@ class ConnectionValidator {
           ok: true,
           validatedTag: tag,
           pinned: true,
+          fellBack: fellBack,
           attempts: attempts,
-          message:
-              '真实站点验证通过：已自动切换到 $tag 打开 '
-              '${request.targetUrl}（${confirm.delayMs}ms）',
+          message: fellBack
+              ? '手动选择的节点已失效，已自动切换到 $tag 并验证通过'
+                    '（${confirm.delayMs}ms）'
+              : '真实站点验证通过：已自动切换到 $tag 打开 '
+                    '${request.targetUrl}（${confirm.delayMs}ms）',
         );
       }
       if (confirm.category == ConnectionFailureCategory.coreNotRunning) {
@@ -549,7 +567,7 @@ class ConnectionValidator {
       perCandidate.add('…等共 $uniqueFailures 个候选节点全部未通过');
     }
     final modeHint = switch (request.mode) {
-      ValidationMode.manual => '手动选择的节点未通过验证，未擅自换节点。',
+      ValidationMode.manual => '手动选择的节点未通过验证，自动候选也全部未通过。',
       ValidationMode.direct => '直连未通过验证。',
       ValidationMode.auto => '已自动尝试候选节点，全部未通过。',
       ValidationMode.block => '',

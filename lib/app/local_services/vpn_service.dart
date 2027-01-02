@@ -65,6 +65,10 @@ class VPNService {
   // start/reload) ---
   static Set<String> _nodeTags = {};
   static String _effectiveFinalTag = '';
+
+  /// User-visible notice (manual node died -> auto fallback...).
+  /// Home screen registers the toast.
+  static void Function(String message)? onNotice;
   static bool _validating = false;
   static int _generation = 0;
 
@@ -634,8 +638,7 @@ class VPNService {
                 ? server.outletregion.toUpperCase()
                 : detectRegionFromName(server.tag),
             regionVerified: server.outletregion.isNotEmpty,
-            latencyMs:
-                int.tryParse(server.latency) ?? server.latencyHistoryMs,
+            latencyMs: int.tryParse(server.latency) ?? server.latencyHistoryMs,
           ),
         );
       }
@@ -830,15 +833,16 @@ class VPNService {
     if (routeFinal != kOutboundTagDirect &&
         routeFinal != kOutboundTagBlock &&
         routeFinal != kOutboundTagSelector) {
-      final memberTags = <String>{
-        for (final o in config.outbounds)
-          if (o is Map && o['tag'] != null) o['tag'].toString(),
-        for (final o in config.endpoints)
-          if (o is Map && o['tag'] != null) o['tag'].toString(),
-      }
-        ..remove(kOutboundTagSelector)
-        // Service selectors are route-rule targets, not final picks.
-        ..removeWhere((tag) => tag.startsWith('svc-'));
+      final memberTags =
+          <String>{
+              for (final o in config.outbounds)
+                if (o is Map && o['tag'] != null) o['tag'].toString(),
+              for (final o in config.endpoints)
+                if (o is Map && o['tag'] != null) o['tag'].toString(),
+            }
+            ..remove(kOutboundTagSelector)
+            // Service selectors are route-rule targets, not final picks.
+            ..removeWhere((tag) => tag.startsWith('svc-'));
       if (memberTags.contains(routeFinal)) {
         config.outbounds.insert(0, {
           'type': 'selector',
@@ -989,9 +993,13 @@ class VPNService {
         finalTag == kOutboundTagUrltest ||
         finalTag.startsWith('$kOutboundTagUrltest-');
     if (!isUrltest) {
-      // Manually picked node (or final diversion pointing at one):
-      // validate exactly it, never switch.
-      return request(ValidationMode.manual, [finalTag]);
+      // Manually picked node: try it first; if dead, walk the auto
+      // candidates and switch with a notice — never stay pinned to
+      // a dead manual node (real-device timeout, traffic stuck).
+      final fallbacks = orderCandidates(
+        _candidateNodes(_nodeTags.difference({finalTag})),
+      );
+      return request(ValidationMode.manual, [finalTag, ...fallbacks]);
     }
 
     // Auto: candidates are the urltest group's members (custom group
@@ -1111,8 +1119,15 @@ class VPNService {
       }
       if (outcome.ok) {
         if (outcome.validatedTag != null &&
-            request.mode == ValidationMode.auto) {
+            (request.mode == ValidationMode.auto || outcome.fellBack)) {
           _currentServerForUrltest.now = outcome.validatedTag!;
+        }
+        if (outcome.fellBack && outcome.validatedTag != null) {
+          // Dead manual pick: selection becomes auto (the validated
+          // fallback serves now) and the user is told, not surprised.
+          ServerManager.getUse().selectDefault = outcome.validatedTag!;
+          ServerManager.saveUse();
+          onNotice?.call(outcome.message);
         }
         _validating = false;
         _setState(FlutterVpnServiceState.connected);

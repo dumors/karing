@@ -17,6 +17,7 @@ import 'dart:io';
 import 'package:karing/app/local_services/vpn_service.dart';
 import 'package:karing/app/modules/server_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
+import 'package:karing/app/utils/bandwidth_probe.dart';
 import 'package:karing/app/utils/clash_api.dart';
 import 'package:karing/app/utils/exit_pool.dart';
 import 'package:karing/app/utils/log.dart';
@@ -51,6 +52,7 @@ class _ScoreState {
   double? latencyEma;
   double? bandwidthEma;
   int failures = 0;
+  int successes = 0;
   DateTime? measuredAt;
 }
 
@@ -131,7 +133,11 @@ class ServiceGroupEngine {
     if (ms == null) {
       state.failures++;
     } else {
-      state.failures = 0;
+      // Keep failure history (success rate), decayed by success —
+      // resetting to 0 made a flaky node look pristine after one
+      // lucky probe.
+      state.successes++;
+      if (state.failures > 0) state.failures--;
       state.latencyEma = ema(state.latencyEma, ms.toDouble());
     }
   }
@@ -145,8 +151,7 @@ class ServiceGroupEngine {
     // every launch showed 未测带宽 again).
     final setting = SettingManager.getConfig();
     setting.exitBandwidthMbps[tag] = state.bandwidthEma!;
-    setting.exitBandwidthAtMs[tag] =
-        DateTime.now().millisecondsSinceEpoch;
+    setting.exitBandwidthAtMs[tag] = DateTime.now().millisecondsSinceEpoch;
     SettingManager.save();
   }
 
@@ -180,6 +185,7 @@ class ServiceGroupEngine {
       latencyMs: latency,
       bandwidthMbps: state?.bandwidthEma,
       failures: state?.failures ?? 0,
+      successes: state?.successes ?? 0,
     );
   }
 
@@ -209,21 +215,11 @@ class ServiceGroupEngine {
   }
 
   /// Bandwidth probe for one streaming candidate: switch the group
-  /// selector to it and download through the mixed inbound.
-  ///
-  /// Root-cause fixes vs the first version (real-device: groups
-  /// stuck on 未测带宽, 4K buffering):
-  /// * target page fetched with Accept-Encoding: identity and
-  ///   autoUncompress off — compressed homepages are ~40-260KB and
-  ///   never reached the old 256KB floor, so every probe returned
-  ///   null silently; identity bodies are 0.3-1.3MB;
-  /// * repeat fetches until 2MB or the 6s deadline so the number
-  ///   is sustained throughput, not one small page;
-  /// * floor lowered to 64KB, timing from first byte;
-  /// * failures record a human reason shown in the status card
-  ///   instead of a silent 未测带宽;
-  /// * force (explicit user tap / collapsed playback) bypasses
-  ///   the playing pause and the repeat guard.
+  /// selector to it and download a LARGE fixed file through the
+  /// mixed inbound (see bandwidth_probe.dart). Real-device root
+  /// cause: fetching the service homepage yielded 42KB on
+  /// PornHub/Eporner — not a measurement. Multiple large-file
+  /// targets, small/dead target falls through to the next.
   static Future<double?> _probeBandwidth(
     ServicePlanGroup planGroup,
     ExitCandidate exit, {
@@ -249,70 +245,20 @@ class ServiceGroupEngine {
         return null;
       }
       _currentPick[planGroup.group.id] = exit.tag;
-      _setProgress(
-        '正在测 ${planGroup.group.name} 带宽：${exit.label}…',
+      _setProgress('正在测 ${planGroup.group.name} 带宽：${exit.label}…');
+      final result = await measureBandwidth(
+        proxyPort: setting.proxy.mixedRulePort,
+        capBytes: ProbeBudget.bandwidthCapBytes,
+        timeout: ProbeBudget.bandwidthTimeout,
       );
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 4)
-        ..autoUncompress = false
-        ..findProxy = (uri) => 'PROXY 127.0.0.1:${setting.proxy.mixedRulePort}';
-      var bytes = 0;
-      DateTime? firstByteAt;
-      Object? lastError;
-      final deadline = DateTime.now().add(ProbeBudget.bandwidthTimeout);
-      try {
-        while (bytes < ProbeBudget.bandwidthCapBytes &&
-            DateTime.now().isBefore(deadline)) {
-          final request = await client
-              .getUrl(Uri.parse(planGroup.group.probeUrl))
-              .timeout(const Duration(seconds: 4));
-          request.headers.set(
-            HttpHeaders.userAgentHeader,
-            'Mozilla/5.0 (Linux; Android 14) EasyLink/0.0.1',
-          );
-          request.headers.set(
-            HttpHeaders.acceptEncodingHeader,
-            'identity',
-          );
-          final response = await request.close().timeout(
-            const Duration(seconds: 4),
-          );
-          if (response.statusCode >= 400) {
-            lastError = 'HTTP ${response.statusCode}';
-            await response.drain<void>().timeout(
-              const Duration(seconds: 2),
-              onTimeout: () {},
-            );
-            break;
-          }
-          await for (final chunk in response.timeout(
-            const Duration(seconds: 3),
-          )) {
-            firstByteAt ??= DateTime.now();
-            bytes += chunk.length;
-            if (bytes >= ProbeBudget.bandwidthCapBytes) break;
-            if (DateTime.now().isAfter(deadline)) break;
-          }
-          // One identity homepage is usually enough; loop only
-          // when it was tiny and time remains.
-          if (bytes >= 512 * 1024) break;
-        }
-      } catch (e) {
-        lastError = e;
-      } finally {
-        client.close(force: true);
-      }
-      final end = DateTime.now();
-      if (bytes < 64 * 1024 || firstByteAt == null) {
+      if (!result.ok) {
         _bandwidthError[exit.tag] =
-            '带宽测速失败（${lastError == null ? '只下载到 ${bytes ~/ 1024}KB' : '连接失败'}），稍后自动重试';
+            '带宽测速失败（${result.bytes > 0 ? '只下载到 ${result.bytes ~/ 1024}KB' : '连接失败'}），稍后自动重试';
+        _recordLatency(exit.tag, null);
         return null;
       }
-      var seconds = end.difference(firstByteAt).inMilliseconds / 1000;
-      if (seconds < 0.2) seconds = 0.2;
-      final mbps = bytes * 8 / seconds / 1e6;
-      _recordBandwidth(exit.tag, mbps);
-      return mbps;
+      _recordBandwidth(exit.tag, result.mbps!);
+      return result.mbps;
     } finally {
       _budget.releaseBandwidth();
     }
@@ -415,11 +361,7 @@ class ServiceGroupEngine {
         if (!targets.contains(e)) targets.add(e);
       }
       for (final leader in targets) {
-        await _probeBandwidth(
-          planGroup,
-          leader,
-          force: forceBandwidth,
-        );
+        await _probeBandwidth(planGroup, leader, force: forceBandwidth);
       }
     }
     final scores = [
@@ -477,6 +419,7 @@ class ServiceGroupEngine {
     if (plan == null) return;
     _running = true;
     try {
+      await verifyHomeSlots();
       for (final planGroup in plan.groups) {
         _setProgress('正在测 ${planGroup.group.name}…');
         await refreshGroup(
@@ -503,10 +446,7 @@ class ServiceGroupEngine {
   /// Healthy playback is never disturbed (probes pause, sticky).
   static void startAutomation() {
     _autoTimer?.cancel();
-    _autoTimer = Timer.periodic(
-      const Duration(seconds: 45),
-      (_) => autoTick(),
-    );
+    _autoTimer = Timer.periodic(const Duration(seconds: 45), (_) => autoTick());
     Future.delayed(const Duration(seconds: 20), autoTick);
   }
 
@@ -529,14 +469,25 @@ class ServiceGroupEngine {
     }
     final collapsed = _collapseSamples >= 2;
     if (collapsed) _collapseSamples = 0;
+    await verifyHomeSlots();
     for (final planGroup in plan.groups) {
-      if (!planGroup.group.streaming) continue;
       final currentTag = await _currentPickOf(planGroup);
+      if (!planGroup.group.streaming) {
+        // Copilot/Gemini etc.: current exit dead or never verified
+        // -> refresh now so the card reflects reality and the group
+        // moves to a verified exit without a manual tap.
+        final state = _scores[currentTag];
+        final unknownOrDead =
+            state == null || state.latencyEma == null || state.failures >= 2;
+        if (unknownOrDead && !_playing) {
+          await refreshGroup(planGroup);
+        }
+        continue;
+      }
       final measuredAt = bandwidthMeasuredAt(currentTag);
       final stale =
           measuredAt == null ||
-          DateTime.now().difference(measuredAt) >
-              const Duration(minutes: 30);
+          DateTime.now().difference(measuredAt) > const Duration(minutes: 30);
       final unknown = _scores[currentTag]?.bandwidthEma == null;
       if (collapsed) {
         await refreshGroup(planGroup, forceBandwidth: true);
@@ -669,9 +620,16 @@ class ServiceGroupEngine {
             score?.bandwidthMbps != null &&
             score!.bandwidthMbps! < kStreamingGoodMbps)
           '当前约 ${score.bandwidthMbps!.toStringAsFixed(0)}Mbps，4K 可能不稳',
+        if (score == null || !score.alive) '当前出口未验证，自动检测中…',
         if (group.streaming && score?.bandwidthMbps == null)
           _bandwidthError[currentTag] ?? '带宽自动测速中…',
       ];
+      final eval = evaluateGroupStatus(
+        currentAlive: score?.alive ?? false,
+        streaming: group.streaming,
+        bandwidthMbps: score?.bandwidthMbps,
+        regionRelaxed: planGroup.regionRelaxed,
+      );
       result.add(
         GroupStatus(
           group: group,
@@ -681,8 +639,8 @@ class ServiceGroupEngine {
           latencyMs: score?.latencyMs,
           bandwidthMbps: score?.bandwidthMbps,
           note: notes.join(' · '),
-          ok: score?.alive ?? false,
-          warn: notes.isNotEmpty,
+          ok: eval.ok,
+          warn: eval.warn,
         ),
       );
     }
@@ -769,24 +727,55 @@ class ServiceGroupEngine {
     return '家宽列表拉取失败: $lastError';
   }
 
-  static Future<void> _maybeReplaceDeadHomeSlots(List<ExitScore> scores) async {
+  /// Real handshake verification for home slots: probe each slot
+  /// against a neutral generate_204 through its OpenVPN endpoint
+  /// (clash_api delay dials the endpoint itself). Only verified
+  /// slots keep latency/failures=0; dead slots accumulate failures
+  /// and get replaced. Group-site probes (Copilot etc.) no longer
+  /// count as home death — a site block is not a dead volunteer.
+  static DateTime? _lastHomeVerifyAt;
+
+  static Future<void> verifyHomeSlots({bool force = false}) async {
+    if (!await VPNService.getStarted()) return;
+    final last = _lastHomeVerifyAt;
+    final setting0 = SettingManager.getConfig();
+    final anyUnknown = setting0.exitPool.homeSlots.any(
+      (s) => s.latencyMs == null,
+    );
+    if (!force &&
+        !anyUnknown &&
+        last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 5)) {
+      return;
+    }
+    _lastHomeVerifyAt = DateTime.now();
     final setting = SettingManager.getConfig();
     final pool = setting.exitPool;
     if (!pool.homeEnabled || pool.homeSlots.isEmpty) return;
     var changed = false;
     for (final slot in pool.homeSlots) {
-      final score = scores.where((s) => s.tag == slot.tag);
-      if (score.isEmpty) continue;
-      if (score.first.alive) {
+      final exit = ExitCandidate(
+        tag: slot.tag,
+        kind: ExitKind.home,
+        label: slot.label,
+        region: slot.country,
+      );
+      final ms = await _probeLatency(
+        exit,
+        'https://www.gstatic.com/generate_204',
+        force: true,
+      );
+      if (ms != null) {
+        if (slot.latencyMs != ms || slot.failures != 0) changed = true;
+        slot.latencyMs = ms;
         slot.failures = 0;
-        slot.latencyMs = score.first.latencyMs;
       } else {
         slot.failures++;
+        slot.latencyMs = null;
         changed = true;
       }
     }
-    if (!changed) return;
-    await SettingManager.save();
+    if (changed) await SettingManager.save();
     if (pool.homeSlots.any((s) => s.failures >= 3)) {
       final error = await refreshHomeExits();
       if (error == null) {
@@ -796,6 +785,25 @@ class ServiceGroupEngine {
         Log.w('home slot refresh failed: $error');
       }
     }
+  }
+
+  static Future<void> _maybeReplaceDeadHomeSlots(List<ExitScore> scores) async {
+    final setting = SettingManager.getConfig();
+    final pool = setting.exitPool;
+    if (!pool.homeEnabled || pool.homeSlots.isEmpty) return;
+    // Alive group probes refresh slot latency; failures are only
+    // counted by verifyHomeSlots (neutral handshake target).
+    var changed = false;
+    for (final slot in pool.homeSlots) {
+      final score = scores.where((s) => s.tag == slot.tag);
+      if (score.isEmpty || !score.first.alive) continue;
+      if (slot.latencyMs != score.first.latencyMs || slot.failures != 0) {
+        slot.failures = 0;
+        slot.latencyMs = score.first.latencyMs;
+        changed = true;
+      }
+    }
+    if (changed) await SettingManager.save();
   }
 
   // --- WARP / Proton actions -------------------------------------------------

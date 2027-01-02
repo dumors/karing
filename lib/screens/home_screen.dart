@@ -1116,6 +1116,9 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     ServiceGroupEngine.onNotice = (message) {
       if (mounted) _showNotifyContent(message);
     };
+    VPNService.onNotice = (message) {
+      if (mounted) _showNotifyContent(message);
+    };
     ServiceGroupEngine.onReloadNeeded = (reason) async {
       await setServerAndReload(reason);
     };
@@ -2665,9 +2668,7 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
                         ? (status.warn ? Colors.amber : Colors.green)
                         : Colors.red,
                   ),
-                  title: Text(
-                    '${status.group.name} → ${status.currentLabel}',
-                  ),
+                  title: Text('${status.group.name} → ${status.currentLabel}'),
                   subtitle: Text(
                     [
                       if (status.latencyMs != null) '${status.latencyMs}ms',

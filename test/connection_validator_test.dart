@@ -186,9 +186,9 @@ void main() {
     expect(pinned, ['a', 'b']);
   });
 
-  test('manual: failure does not switch and reports category', () async {
+  test('manual dead: falls back to auto candidate and says so', () async {
     final probe = FakeProbe({
-      'a': [fail('lookup www.youtube.com: no such host')],
+      'a': [fail('i/o timeout')],
       'b': [ok()],
     });
     final pinned = <String>[];
@@ -199,13 +199,51 @@ void main() {
         targetUrl: target,
       ),
     );
-    expect(outcome.ok, isFalse);
-    expect(outcome.category, ConnectionFailureCategory.dns);
-    expect(outcome.message, contains('DNS'));
-    expect(outcome.message, contains('未擅自换节点'));
-    expect(probe.probedTags, ['a']);
+    expect(outcome.ok, isTrue);
+    expect(outcome.fellBack, isTrue);
+    expect(outcome.validatedTag, 'b');
+    expect(outcome.message, contains('手动选择的节点已失效'));
+    expect(pinned, ['b']);
+  });
+
+  test('manual alive: no fallback, no switch', () async {
+    final probe = FakeProbe({
+      'a': [ok()],
+      'b': [ok()],
+    });
+    final pinned = <String>[];
+    final outcome = await validator(probe, pinned: pinned).validate(
+      const ValidationRequest(
+        mode: ValidationMode.manual,
+        candidates: ['a', 'b'],
+        targetUrl: target,
+      ),
+    );
+    expect(outcome.ok, isTrue);
+    expect(outcome.fellBack, isFalse);
+    expect(outcome.validatedTag, 'a');
     expect(pinned, isEmpty);
   });
+
+  test(
+    'manual + all fallbacks dead: classified failure, no fake green',
+    () async {
+      final probe = FakeProbe({
+        'a': [fail('lookup www.youtube.com: no such host')],
+        'b': [fail('lookup www.youtube.com: no such host')],
+      });
+      final outcome = await validator(probe, pinned: <String>[]).validate(
+        const ValidationRequest(
+          mode: ValidationMode.manual,
+          candidates: ['a', 'b'],
+          targetUrl: target,
+        ),
+      );
+      expect(outcome.ok, isFalse);
+      expect(outcome.category, ConnectionFailureCategory.dns);
+      expect(outcome.message, contains('自动候选也全部未通过'));
+    },
+  );
 
   test('auto: all candidates fail, classified, no fake success', () async {
     final probe = FakeProbe({

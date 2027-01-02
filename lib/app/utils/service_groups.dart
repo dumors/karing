@@ -618,12 +618,18 @@ class ExitScore {
   final double? bandwidthMbps;
   final int failures;
 
+  /// Historical successful probes (success-rate memory). A node that
+  /// measured 90ms once but failed the last 3 probes must not beat a
+  /// steady 250ms node.
+  final int successes;
+
   const ExitScore({
     required this.tag,
     required this.kind,
     this.latencyMs,
     this.bandwidthMbps,
     this.failures = 0,
+    this.successes = 0,
   });
 
   bool get alive => latencyMs != null;
@@ -631,6 +637,29 @@ class ExitScore {
       alive &&
       (bandwidthMbps ?? 0) >= kStreamingGoodMbps &&
       latencyMs! <= kStreamingGoodLatencyMs;
+
+  /// 0..1 historical success rate; no history = neutral 0.5.
+  double get successRate {
+    final total = successes + failures;
+    return total == 0 ? 0.5 : successes / total;
+  }
+
+  /// Composite cost (lower = better): latency inflated by failure
+  /// history, discounted by measured bandwidth. Real-device case:
+  /// a 662ms current pick stayed selected while steadier ~200ms
+  /// candidates existed — raw latency alone with stickiness kept it.
+  double get compositeCost {
+    if (!alive) return double.infinity;
+    var cost = latencyMs!.toDouble();
+    cost *= 1 + failures * 0.6;
+    cost *= 1.6 - successRate; // rate 1 -> x0.6, rate 0 -> x1.6
+    final bw = bandwidthMbps;
+    if (bw != null && bw > 0) {
+      // Bandwidth helps, bounded: 25Mbps halves cost, 100Mbps ~x0.35.
+      cost *= 25 / (25 + bw);
+    }
+    return cost;
+  }
 }
 
 /// Rank scores for a group. Streaming: bandwidth first (unknown
@@ -659,7 +688,13 @@ List<ExitScore> rankScores(ServiceGroup group, List<ExitScore> scores) {
   }
 
   double effectiveBw(ExitScore s) {
-    if (s.bandwidthMbps != null) return s.bandwidthMbps!;
+    if (s.bandwidthMbps != null) {
+      // Measured bandwidth discounted by failure history and very
+      // high latency (a fast-but-flaky exit buffers in practice).
+      var bw = s.bandwidthMbps! * (0.4 + 0.6 * s.successRate);
+      if ((s.latencyMs ?? 0) > 600) bw *= 0.6;
+      return bw;
+    }
     // No bandwidth data: rough latency-tier estimate so an unmeasured
     // fast-latency exit is not buried, but measured bandwidth wins.
     final ms = s.latencyMs;
@@ -680,11 +715,9 @@ List<ExitScore> rankScores(ServiceGroup group, List<ExitScore> scores) {
         if (byBw != 0) return byBw;
         return (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30);
       }
-      final byLatency = (a.latencyMs ?? 1 << 30).compareTo(
-        b.latencyMs ?? 1 << 30,
-      );
-      if (byLatency != 0) return byLatency;
-      return effectiveBw(b).compareTo(effectiveBw(a));
+      final byCost = a.compositeCost.compareTo(b.compositeCost);
+      if (byCost != 0) return byCost;
+      return (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30);
     });
   return sorted;
 }
@@ -777,7 +810,14 @@ GroupSwitchDecision decideGroupSwitch({
     }
     return const GroupSwitchDecision.keep('测速完成，当前已最快');
   }
-  if (cooldownActive) {
+  // Clear degradation (current >=600ms while a <=400ms candidate is
+  // >200ms faster, or composite cost 2x worse) is exempt from the
+  // cooldown: stickiness must not pin a 662ms pick.
+  final clearlyDegraded =
+      current.latencyMs! >= 600 &&
+      best.latencyMs! <= 400 &&
+      current.latencyMs! - best.latencyMs! > 200;
+  if (cooldownActive && !clearlyDegraded) {
     return const GroupSwitchDecision.keep('切换冷却中，不频繁换节点');
   }
   // Streaming stickiness: 4K-good current (or healthy live playback
@@ -804,15 +844,18 @@ GroupSwitchDecision decideGroupSwitch({
     }
     return const GroupSwitchDecision.keep('当前可用且无明显更好候选（粘性）');
   }
-  // Non-streaming: within 1.5x of best latency stays.
-  if (current.latencyMs! <= best.latencyMs! * 1.5 &&
-      current.latencyMs! <= kDegradedLatencyMs) {
+  // Non-streaming: within 1.5x of best latency and under 600ms stays.
+  if (!clearlyDegraded &&
+      current.latencyMs! <= best.latencyMs! * 1.5 &&
+      current.latencyMs! < 600) {
     return const GroupSwitchDecision.keep('当前延迟够用（粘性）');
   }
   final degraded =
-      current.latencyMs! > kDegradedLatencyMs &&
-      (best.latencyMs! * 2 < current.latencyMs! ||
-          current.latencyMs! - best.latencyMs! > 500);
+      clearlyDegraded ||
+      (current.latencyMs! > kDegradedLatencyMs &&
+          (best.latencyMs! * 2 < current.latencyMs! ||
+              current.latencyMs! - best.latencyMs! > 500)) ||
+      current.compositeCost > best.compositeCost * 2;
   if (degraded || current.latencyMs! > best.latencyMs! * 1.5) {
     return GroupSwitchDecision.switchTo(
       best.tag,
@@ -823,6 +866,37 @@ GroupSwitchDecision decideGroupSwitch({
 }
 
 const int kDegradedLatencyMs = 1000;
+
+// ---------------------------------------------------------------------------
+// Status-card evaluation (numbers must match reality)
+// ---------------------------------------------------------------------------
+
+class GroupStatusEval {
+  final bool ok;
+  final bool warn;
+  const GroupStatusEval(this.ok, this.warn);
+}
+
+/// ok = the CURRENT exit is verified alive (real handshake/latency),
+/// whatever optional exits are missing. Proton not imported is an
+/// informational note, never a whole-group failure when home (or any
+/// current exit) is verified working — real-device: Copilot/Gemini
+/// on 家宽JP-1 showed red solely for "Proton未接入".
+/// warn = alive but degraded (streaming below the 4K line / bandwidth
+/// unknown / region relaxed). Dead or unverified current = not ok.
+GroupStatusEval evaluateGroupStatus({
+  required bool currentAlive,
+  required bool streaming,
+  double? bandwidthMbps,
+  bool regionRelaxed = false,
+}) {
+  if (!currentAlive) return const GroupStatusEval(false, true);
+  final warn =
+      regionRelaxed ||
+      (streaming &&
+          (bandwidthMbps == null || bandwidthMbps < kStreamingGoodMbps));
+  return GroupStatusEval(true, warn);
+}
 
 // ---------------------------------------------------------------------------
 // Probe budget (global, shared by all groups + auto-select)
@@ -837,8 +911,8 @@ class ProbeBudget {
   bool _bandwidthInFlight = false;
   final Map<String, DateTime> _lastBandwidthAt = {};
 
-  static const int bandwidthCapBytes = 2 * 1024 * 1024;
-  static const Duration bandwidthTimeout = Duration(seconds: 6);
+  static const int bandwidthCapBytes = 4 * 1024 * 1024;
+  static const Duration bandwidthTimeout = Duration(seconds: 10);
   static const Duration bandwidthRepeatGuard = Duration(minutes: 30);
 
   ProbeBudget({this.maxLatencyConcurrency = 6});
@@ -873,9 +947,7 @@ class ProbeBudget {
     // on "未测带宽" forever.
     if (!force && playing) return false;
     final last = _lastBandwidthAt[tag];
-    if (!force &&
-        last != null &&
-        now.difference(last) < bandwidthRepeatGuard) {
+    if (!force && last != null && now.difference(last) < bandwidthRepeatGuard) {
       return false;
     }
     _bandwidthInFlight = true;

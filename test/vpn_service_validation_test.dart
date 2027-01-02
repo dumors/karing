@@ -215,35 +215,30 @@ void main() {
     },
   );
 
-  test(
-    'manual node failure: no switch, classified, unverified not stopped',
-    () async {
-      await setServer(node('node-a', '100'));
-      scriptProbe({
-        'node-a': ProbeResult.failure(
-          'node-a',
-          '',
-          'lookup www.youtube.com: no such host',
-        ),
-        'node-b': ProbeResult.success('node-b', '', 100),
-      });
+  test('manual node dead: auto fallback takes over, connected', () async {
+    await setServer(node('node-a', '100'));
+    String? notice;
+    VPNService.onNotice = (m) => notice = m;
+    final switched = <String>[];
+    VPNService.selectorSwitchOverride = (tag) async {
+      switched.add(tag);
+      return null;
+    };
+    scriptProbe({
+      'node-a': ProbeResult.failure('node-a', '', 'i/o timeout'),
+      'node-b': ProbeResult.success('node-b', '', 100),
+    });
 
-      final error = await VPNService.start(const Duration(seconds: 5));
+    final error = await VPNService.start(const Duration(seconds: 5));
 
-      expect(error, isNotNull);
-      expect(error!.message, contains('DNS'));
-      expect(error.message, contains('未擅自换节点'));
-      expect(error.message, contains('未验证通过'));
-      // Core keeps running but never as plain connected.
-      expect(
-        await VPNService.getState(),
-        FlutterVpnServiceState.connectedUnverified,
-      );
-      expect(nativeCalls, isNot(contains('stop')));
-      expect(nativeCalls, isNot(contains('reload')));
-      expect(states, isNot(contains(FlutterVpnServiceState.connected)));
-    },
-  );
+    // Dead manual pick must not pin traffic: fallback validated,
+    // connected, user notified.
+    expect(error, isNull);
+    expect(await VPNService.getState(), FlutterVpnServiceState.connected);
+    expect(notice, contains('手动选择的节点已失效'));
+    expect(switched, contains('node-b'));
+    VPNService.onNotice = null;
+  });
 
   test('auto all fail: classified error, never connected', () async {
     await setServer(urltestSelection());
