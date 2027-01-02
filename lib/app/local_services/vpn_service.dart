@@ -119,6 +119,7 @@ class VPNService {
     _validating = false;
     _generation++;
     _runtimeTracker.reset();
+    _systemProxySetByUs = false;
     _coreStartedByThisProcess = false;
     lastValidationOutcome = null;
     validationProbeOverride = null;
@@ -307,7 +308,38 @@ class VPNService {
     }
   }
 
+  static bool _systemProxySetByUs = false;
+
   static Future<bool> getSystemProxyEnable() => ProxyManager.isEnabled();
+
+  /// Desktop system-proxy mode: when autoSetSystemProxy is on and
+  /// TUN is off, connecting points the OS proxy at the mixed inbound
+  /// and disconnecting removes it again (only if we set it). This
+  /// wiring was missing in the skeleton: the setting existed but
+  /// nothing applied it, so Windows traffic would never enter the
+  /// core. Failures are logged, not hidden: validation already
+  /// proved the core path; a proxy failure is surfaced in the log
+  /// and the home system-proxy switch reads the real registry state.
+  static Future<void> _applyAutoSystemProxy(bool enable) async {
+    if (!Platform.isWindows && !Platform.isLinux) return;
+    final setting = SettingManager.getConfig();
+    if (enable) {
+      if (!setting.proxy.autoSetSystemProxy) return;
+      if (await getTunMode()) return;
+      final error = await setSystemProxy(true);
+      if (error == null) {
+        _systemProxySetByUs = true;
+      } else {
+        Log.w('auto system proxy enable failed: ${error.message}');
+      }
+    } else if (_systemProxySetByUs) {
+      _systemProxySetByUs = false;
+      final error = await setSystemProxy(false);
+      if (error != null) {
+        Log.w('auto system proxy disable failed: ${error.message}');
+      }
+    }
+  }
 
   static Future<ReturnResultError?> setSystemProxy(bool enable) async {
     final setting = SettingManager.getConfig();
@@ -995,6 +1027,7 @@ class VPNService {
         }
         _validating = false;
         _setState(FlutterVpnServiceState.connected);
+        await _applyAutoSystemProxy(true);
         return null;
       }
       _validating = false;
@@ -1002,6 +1035,7 @@ class VPNService {
       if (outcome.category == ConnectionFailureCategory.coreNotRunning) {
         await FlutterVpnService.stop();
         _setState(FlutterVpnServiceState.disconnected);
+        await _applyAutoSystemProxy(false);
         return ReturnResultError('[核心未启动]$logTail\n详情：${outcome.message}');
       }
       // Probe failure is not proof traffic cannot flow (the probe
@@ -1011,6 +1045,7 @@ class VPNService {
       // distinct unverified state, reason + core log shown, user can
       // try real browsing or tap disconnect.
       _setState(FlutterVpnServiceState.connectedUnverified);
+      await _applyAutoSystemProxy(true);
       // Core log FIRST, right after the headline: it carries the
       // real dial/DNS error, and the dialog is screenshotted for
       // diagnosis — burying it after the candidate list meant it
@@ -1095,6 +1130,7 @@ class VPNService {
     _validating = false;
     final error = await FlutterVpnService.stop();
     _setState(FlutterVpnServiceState.disconnected);
+    await _applyAutoSystemProxy(false);
     return error == null ? null : convertErr(error);
   }
 }

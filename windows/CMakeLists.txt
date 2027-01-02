@@ -1,10 +1,10 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
-project(karing LANGUAGES CXX)
+project(EasyLink LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "karing")
+set(BINARY_NAME "EasyLink")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -119,27 +119,13 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 
 message("CMAKE_CURRENT_SOURCE_DIR:${CMAKE_CURRENT_SOURCE_DIR}")
 
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/debug/"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" 
-  CONFIGURATIONS Debug
-  COMPONENT Runtime)
-
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/mscrt/x64/"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" 
-  CONFIGURATIONS Profile;Release
-  COMPONENT Runtime)
-
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/ucrt/x64/"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" 
-  CONFIGURATIONS Profile;Release
-  COMPONENT Runtime)
-
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/icu/x64/"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" 
-  CONFIGURATIONS Debug;Profile;Release
-  COMPONENT Runtime)
-
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/core/"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" 
-  CONFIGURATIONS Profile;Release
-  COMPONENT Runtime)
+# EasyLink: official sing-box core (+ wintun.dll for TUN) is placed in
+# bind/windows/core/ by CI before building; install it next to the exe
+# as core/ when present. The upstream bind/windows/{debug,mscrt,ucrt,icu}
+# runtime dirs are not part of this fork.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/core/")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bind/windows/core/"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/core"
+    CONFIGURATIONS Profile;Release
+    COMPONENT Runtime)
+endif()

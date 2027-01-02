@@ -1,13 +1,14 @@
 // Dart API for the local vpn_service platform package.
 //
-// Stage 2 skeleton only: every method goes through the platform channel
-// and, until the native side (Android Kotlin VpnService + libbox, Windows
-// service process) lands, fails explicitly. Nothing here reports a fake
-// "connected" state or pretends an action succeeded.
+// Android: platform channel to the Kotlin VpnService + libbox.
+// Desktop (Windows/Linux/macOS): the official sing-box binary runs
+// as a child process (desktop_core.dart), system-proxy mode first.
+// Nothing here reports a fake "connected" state.
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:vpn_service/desktop_core.dart';
 import 'package:vpn_service/state.dart';
 
 export 'package:vpn_service/state.dart';
@@ -25,8 +26,7 @@ class FlutterVpnService {
   static const EventChannel _stateChannel = EventChannel('vpn_service/state');
 
   static const String notImplementedMessage =
-      'vpn_service native implementation is not ready yet (stage 2: '
-      'Android VpnService + official sing-box libbox / Windows service). '
+      'vpn_service is not implemented on this platform. '
       'The VPN was NOT started.';
 
   static Future<FlutterVpnServiceError?> _invokeError(
@@ -51,7 +51,15 @@ class FlutterVpnService {
     required String configPath,
     required bool tunMode,
     required Duration timeout,
-  }) {
+  }) async {
+    if (DesktopCore.isDesktop) {
+      final error = await DesktopCore.start(
+        configPath: configPath,
+        tunMode: tunMode,
+        timeout: timeout,
+      );
+      return error == null ? null : FlutterVpnServiceError(error);
+    }
     return _invokeError('start', {
       'configPath': configPath,
       'tunMode': tunMode,
@@ -59,13 +67,27 @@ class FlutterVpnService {
     });
   }
 
-  static Future<FlutterVpnServiceError?> stop() => _invokeError('stop');
+  static Future<FlutterVpnServiceError?> stop() async {
+    if (DesktopCore.isDesktop) {
+      final error = await DesktopCore.stop();
+      return error == null ? null : FlutterVpnServiceError(error);
+    }
+    return _invokeError('stop');
+  }
 
   static Future<FlutterVpnServiceError?> reload({
     required String configPath,
     required bool tunMode,
     required Duration timeout,
-  }) {
+  }) async {
+    if (DesktopCore.isDesktop) {
+      final error = await DesktopCore.reload(
+        configPath: configPath,
+        tunMode: tunMode,
+        timeout: timeout,
+      );
+      return error == null ? null : FlutterVpnServiceError(error);
+    }
     return _invokeError('reload', {
       'configPath': configPath,
       'tunMode': tunMode,
@@ -74,6 +96,7 @@ class FlutterVpnService {
   }
 
   static Future<FlutterVpnServiceState> getState() async {
+    if (DesktopCore.isDesktop) return DesktopCore.state;
     try {
       final name = await _channel.invokeMethod<String>('getState');
       return flutterVpnServiceStateFromName(name);
@@ -85,6 +108,7 @@ class FlutterVpnService {
   }
 
   static Stream<FlutterVpnServiceState> get onStateChanged {
+    if (DesktopCore.isDesktop) return DesktopCore.onStateChanged;
     return _stateChannel.receiveBroadcastStream().map(
       (event) => flutterVpnServiceStateFromName(event?.toString()),
     );
@@ -111,6 +135,9 @@ class FlutterVpnService {
   }
 
   static Future<Directory?> getAppGroupDirectory(String groupId) async {
+    if (DesktopCore.isDesktop) {
+      return File(Platform.resolvedExecutable).parent;
+    }
     try {
       final path = await _channel.invokeMethod<String>('getAppGroupDirectory', {
         'groupId': groupId,
@@ -124,6 +151,10 @@ class FlutterVpnService {
   }
 
   static Future<bool> isServiceAuthorized(String servicePath) async {
+    // Desktop core is a child process; no privileged service to
+    // authorize (Windows TUN elevation is handled by running the
+    // app as admin, which the UI checks separately).
+    if (DesktopCore.isDesktop) return true;
     try {
       return await _channel.invokeMethod<bool>('isServiceAuthorized', {
             'servicePath': servicePath,
@@ -139,7 +170,8 @@ class FlutterVpnService {
   static Future<FlutterVpnServiceError?> authorizeService(
     String servicePath,
     String password,
-  ) {
+  ) async {
+    if (DesktopCore.isDesktop) return null;
     return _invokeError('authorizeService', {
       'servicePath': servicePath,
       'password': password,
@@ -149,25 +181,37 @@ class FlutterVpnService {
   static Future<FlutterVpnServiceError?> firewallAddPorts(
     List<int> ports,
     String exeName,
-  ) {
+  ) async {
+    if (DesktopCore.isDesktop) {
+      final error = await DesktopCore.firewallAddPorts(ports, exeName);
+      return error == null ? null : FlutterVpnServiceError(error);
+    }
     return _invokeError('firewallAddPorts', {
       'ports': ports,
       'exeName': exeName,
     });
   }
 
-  static Future<FlutterVpnServiceError?> setAlwaysOn(bool value) {
+  static Future<FlutterVpnServiceError?> setAlwaysOn(bool value) async {
+    if (DesktopCore.isDesktop) {
+      return FlutterVpnServiceError(
+        'always-on VPN is an Android system setting; not applicable '
+        'on desktop. Nothing was changed.',
+      );
+    }
     return _invokeError('setAlwaysOn', {'value': value});
   }
 
   /// Returns an error string, or null on success (existing call sites
   /// show the string directly).
   static Future<String?> setExcludeFromRecents(bool value) async {
+    if (DesktopCore.isDesktop) return null; // Android-only concept.
     final error = await _invokeError('setExcludeFromRecents', {'value': value});
     return error?.message;
   }
 
-  static Future<FlutterVpnServiceError?> hideDockIcon(bool hide) {
+  static Future<FlutterVpnServiceError?> hideDockIcon(bool hide) async {
+    if (DesktopCore.isDesktop && !Platform.isMacOS) return null;
     return _invokeError('hideDockIcon', {'hide': hide});
   }
 
@@ -176,6 +220,9 @@ class FlutterVpnService {
   /// the core's own reason into validation-failure messages instead
   /// of clash_api's generic "An error occurred in the delay test".
   static Future<String> getCoreLogTail({int maxLines = 40}) async {
+    if (DesktopCore.isDesktop) {
+      return DesktopCore.logTail(maxLines: maxLines);
+    }
     try {
       return await _channel.invokeMethod<String>('getCoreLogTail', {
             'maxLines': maxLines,

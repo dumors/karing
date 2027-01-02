@@ -114,13 +114,15 @@ class PathUtils {
   }
 
   /// File name of the running executable, as installed.
-  static String getExeName() => Platform.isWindows ? 'karing.exe' : 'karing';
+  static String getExeName() =>
+      Platform.isWindows ? 'EasyLink.exe' : 'EasyLink';
 
   /// The core service process shipped next to the app on desktop.
   static String serviceExeName() =>
-      Platform.isWindows ? 'karingService.exe' : 'karingService';
+      Platform.isWindows ? 'sing-box.exe' : 'sing-box';
 
-  static String serviceExePath() => path.join(_exeDir(), serviceExeName());
+  static String serviceExePath() =>
+      path.join(_exeDir(), 'core', serviceExeName());
 
   /// Flutter asset bundle directory inside the installed app, used to check
   /// the install is complete.

@@ -142,3 +142,159 @@ jobs:
           name: easylink-ci-logs-${{ github.run_number }}
           path: ${{ runner.temp }}/ci-logs
           if-no-files-found: ignore
+
+  android-armv7-tv:
+    name: Android armv7 TV leanback package
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Install Android platform/build-tools/NDK
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          mkdir -p "$RUNNER_TEMP/ci-logs-tv"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37.2" "platforms;android-24" "build-tools;37.0.0" "ndk;28.2.13676358" 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/sdkmanager-install.txt"
+
+      - name: Build libbox AAR (official sing-box, armv7)
+        shell: bash
+        env:
+          LIBBOX_ABIS: android/arm
+          LIBBOX_WORK: ${{ runner.temp }}/sing-box
+          GOFLAGS: -p=2
+          GOMAXPROCS: '2'
+          GOMEMLIMIT: 6GiB
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          mkdir -p "$RUNNER_TEMP/ci-logs-tv"
+          bash tools/build-libbox.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/libbox.txt"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build TV armv7 leanback APK
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs-tv"
+          sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libx11-dev libxi-dev pkg-config
+          flutter pub get 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/pub-get.txt"
+          flutter build apk --release --target-platform android-arm --split-per-abi 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/build-apk.txt"
+          ls -lh build/app/outputs/flutter-apk/
+
+      - name: Upload TV armv7 leanback artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: easylink-tv-armv7-leanback-fixed-debug-signed-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          if-no-files-found: error
+
+      - name: Upload TV CI logs (always)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: easylink-ci-logs-tv-${{ github.run_number }}
+          path: ${{ runner.temp }}/ci-logs-tv
+          if-no-files-found: ignore
+
+  windows-amd64:
+    name: Windows amd64 package
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build official sing-box core (windows amd64)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs-win" bind/windows/core
+          git clone --depth 1 --branch "$SING_BOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+          cd "$RUNNER_TEMP/sing-box"
+          GOOS=windows GOARCH=amd64 go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$GITHUB_WORKSPACE/bind/windows/core/sing-box.exe" ./cmd/sing-box 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/core-build.txt"
+          ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
+
+      # TUN on Windows needs wintun.dll next to sing-box.exe. Best
+      # effort: system-proxy mode (the default) works without it, so
+      # a wintun download failure must not sink the whole package.
+      - name: Fetch wintun.dll for TUN mode (best effort)
+        shell: bash
+        continue-on-error: true
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/wintun.zip" https://www.wintun.net/builds/wintun-0.14.1.zip
+          cd "$RUNNER_TEMP" && unzip -o -q wintun.zip "wintun/bin/amd64/wintun.dll"
+          cp "$RUNNER_TEMP/wintun/bin/amd64/wintun.dll" "$GITHUB_WORKSPACE/bind/windows/core/wintun.dll"
+          ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build Windows release
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs-win"
+          flutter pub get 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/pub-get.txt"
+          flutter build windows --release 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/build-windows.txt"
+          ls -lh build/windows/x64/runner/Release/
+
+      - name: Package portable zip
+        shell: bash
+        run: |
+          cd build/windows/x64/runner/Release
+          cat > README.txt <<'EOF'
+          EasyLink v0.0.1 (Windows amd64, portable zip)
+          ==============================================
+          Run EasyLink.exe. This build is NOT code-signed, so Windows
+          SmartScreen may warn on first launch ("More info" -> "Run
+          anyway"). Default mode is system proxy (no admin needed):
+          connect in EasyLink and the Windows system proxy is set
+          automatically, removed on disconnect. TUN mode additionally
+          needs running EasyLink as administrator and wintun.dll in
+          the core/ folder. Keep the core/ folder next to EasyLink.exe.
+          EOF
+          ls -R | head -50
+          powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath $env:RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip -Force"
+          ls -lh "$RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip"
+
+      - name: Upload Windows amd64 artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: easylink-windows-amd64-unsigned-${{ github.run_number }}
+          path: ${{ runner.temp }}/easylink-windows-amd64-v0.0.1.zip
+          if-no-files-found: error
+
+      - name: Upload Windows CI logs (always)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: easylink-ci-logs-windows-${{ github.run_number }}
+          path: ${{ runner.temp }}/ci-logs-win
+          if-no-files-found: ignore
