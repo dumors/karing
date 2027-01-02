@@ -103,3 +103,7 @@ android/key.properties
 
 # sing-box cache_file created by local core runs
 cache.db
+
+# EasyLink: usque MASQUE engine built from source by CI
+# (tools/build-usque.sh); never commit the binary.
+/android/app/src/main/jniLibs/*/libusque.so

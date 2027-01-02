@@ -31,6 +31,9 @@ class DesktopCore {
   /// mock the native channel on a Linux host) or force desktop.
   static bool? enabledOverride;
 
+  /// Test hook: override the Windows elevation probe.
+  static bool? elevatedOverride;
+
   static bool get isDesktop =>
       enabledOverride ??
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
@@ -77,6 +80,46 @@ class DesktopCore {
     }
   }
 
+  /// Whether this process runs elevated on Windows (`net session`
+  /// only succeeds from an elevated prompt). False off Windows.
+  static bool isWindowsElevated() {
+    if (elevatedOverride != null) return elevatedOverride!;
+    if (!Platform.isWindows) return false;
+    try {
+      return Process.runSync('net', ['session']).exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// TUN preflight, checked BEFORE launching the core so the user
+  /// gets the real reason instead of sing-box's wintun adapter
+  /// failure buried in the core log. Original Karing runs TUN via
+  /// an authorized privileged service, so its GUI needs no admin;
+  /// this fork runs the core as a child process, so TUN requires
+  /// the app itself to be elevated. Returns null when TUN may
+  /// start. Pure function for unit tests.
+  static String? tunPreflightError({
+    required bool isWindows,
+    required bool tunMode,
+    required bool elevated,
+    required bool wintunPresent,
+  }) {
+    if (!tunMode || !isWindows) return null;
+    if (!wintunPresent) {
+      return 'TUN mode needs wintun.dll next to sing-box.exe, which '
+          'is missing in this package. Use system-proxy mode '
+          '(TUN off) instead. The core was NOT started.';
+    }
+    if (!elevated) {
+      return 'TUN mode on Windows needs administrator rights. '
+          'Right-click EasyLink and choose "Run as administrator", '
+          'or use system-proxy mode (TUN off), which needs no '
+          'admin. The core was NOT started.';
+    }
+    return null;
+  }
+
   static String logTail({int maxLines = 40}) {
     if (_logLines.isEmpty) return '';
     final start = _logLines.length > maxLines ? _logLines.length - maxLines : 0;
@@ -105,11 +148,13 @@ class DesktopCore {
       final wintun = File(
         '${File(core).parent.path}${Platform.pathSeparator}wintun.dll',
       );
-      if (!wintun.existsSync()) {
-        return 'TUN mode needs wintun.dll next to sing-box.exe, which '
-            'is missing in this package. Use system-proxy mode '
-            '(TUN off) instead. The core was NOT started.';
-      }
+      final preflight = tunPreflightError(
+        isWindows: true,
+        tunMode: true,
+        elevated: isWindowsElevated(),
+        wintunPresent: wintun.existsSync(),
+      );
+      if (preflight != null) return preflight;
     }
     _logLines.clear();
     _appendLog('--- EasyLink core start: $core run -c $configPath ---');

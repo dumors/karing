@@ -190,7 +190,49 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
             ],
           ),
           _exitCard(
-            title: 'WARP（WireGuard，官方核心不支持 MASQUE）',
+            title: 'MASQUE 出口（usque，播视频专用）',
+            subtitle:
+                '免费：${pool.masqueFreeRegistered ? '已注册' : '未注册'}'
+                ' · 团队：${pool.masqueTeamRegistered ? '已注册' : '未注册'}'
+                ' · 当前：${pool.masqueEnabled ? pool.masqueLabel : '已停用'}。'
+                '所有服务组（含自定义组，如 Telegram）出口列表里都能手动选 MASQUE，'
+                '选谁走 MASQUE 就走 MASQUE，手动选择不会被自动竞速改掉；'
+                'YouTube 等流媒体组还会自动竞速，测得快才用、慢了退订阅节点，不拖快路；'
+                '没手动选的组该走家宽走家宽、该走节点走节点，互不干扰。',
+            actions: [
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _runBusy(
+                        ServiceGroupEngine.registerFreeMasque,
+                        '免费 MASQUE 已注册，返回首页自动生效',
+                      ),
+                child: const Text('注册免费 MASQUE'),
+              ),
+              FilledButton(
+                onPressed: _busy ? null : _teamMasqueLogin,
+                child: const Text('团队 MASQUE 登录'),
+              ),
+              if (pool.masqueFreeRegistered && pool.masqueTeamRegistered)
+                TextButton(
+                  onPressed: () {
+                    setState(() => pool.masqueUseTeam = !pool.masqueUseTeam);
+                    _markDirty();
+                  },
+                  child: Text(pool.masqueUseTeam ? '改用免费' : '改用团队'),
+                ),
+              if (pool.masqueFreeRegistered || pool.masqueTeamRegistered)
+                TextButton(
+                  onPressed: () {
+                    setState(() => pool.masqueEnabled = !pool.masqueEnabled);
+                    _markDirty();
+                  },
+                  child: Text(pool.masqueEnabled ? '停用 MASQUE' : '启用 MASQUE'),
+                ),
+            ],
+          ),
+          _exitCard(
+            title: 'WARP（WireGuard）',
             subtitle:
                 '免费：${pool.warpFree == null ? '未注册' : (pool.warpFreeEnabled ? '已注册并启用' : '已注册（停用）')}'
                 ' · 团队：${pool.warpTeam == null ? '未登录' : '${pool.warpTeamName} ${pool.warpTeamEnabled ? '已启用' : '（停用）'}'}'
@@ -492,6 +534,31 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
     );
   }
 
+  /// Team MASQUE login: same in-app WebView flow as team WARP
+  /// (auto-returns the ~60s enrollment token, no copy-paste);
+  /// the token registers the usque team config.
+  Future<void> _teamMasqueLogin() async {
+    final team =
+        await _textDialog(
+          '团队 MASQUE 登录',
+          '团队名（xxx.cloudflareaccess.com 的 xxx）',
+          _setting.exitPool.warpTeamName,
+        ) ??
+        '';
+    if (team.trim().isEmpty || !mounted) return;
+    final token = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => _WarpTeamLoginScreen(team: team.trim()),
+      ),
+    );
+    if (token == null || !mounted) return;
+    await _runBusy(
+      () => ServiceGroupEngine.registerTeamMasque(token),
+      '团队 MASQUE 已注册，返回首页自动生效',
+    );
+  }
+
   Future<void> _teamPasteFallback() async {
     final input =
         await _textDialog(
@@ -580,6 +647,7 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
   late final TextEditingController _name;
   late final TextEditingController _domains;
   late final TextEditingController _keywords;
+  late final TextEditingController _ipCidrs;
   late final TextEditingController _region;
 
   ServiceGroup get group => widget.group;
@@ -590,6 +658,7 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
     _name = TextEditingController(text: group.name);
     _domains = TextEditingController(text: group.domains.join('\n'));
     _keywords = TextEditingController(text: group.keywords.join('\n'));
+    _ipCidrs = TextEditingController(text: group.ipCidrs.join('\n'));
     _region = TextEditingController(text: group.region);
   }
 
@@ -603,6 +672,7 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
     group.name = _name.text.trim().isEmpty ? group.name : _name.text.trim();
     group.domains = _lines(_domains);
     group.keywords = _lines(_keywords);
+    group.ipCidrs = _lines(_ipCidrs);
     group.region = _region.text.trim().toUpperCase();
     SettingManager.setDirty(true);
     await SettingManager.save();
@@ -650,6 +720,15 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
             maxLines: 2,
             decoration: const InputDecoration(
               labelText: '域名关键词（可选，每行一个）',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ipCidrs,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'IP 段（可选，每行一个，如 149.154.160.0/20）',
               border: OutlineInputBorder(),
             ),
           ),
@@ -722,8 +801,11 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
                   value: '',
                 ),
                 if (planGroup == null) const Text('连接后这里会列出可选出口（带延迟/地区/类型）。'),
-                for (final member
-                    in (planGroup?.members ?? const <ExitCandidate>[]).take(60))
+                // Special exits first (MASQUE/家宽/Proton/WARP):
+                // with hundreds of subscription nodes the cap must
+                // never squeeze MASQUE out of the manual list —
+                // YouTube 手动选 MASQUE 播视频 is a headline use.
+                for (final member in _manualMembers(planGroup))
                   RadioListTile<String>(
                     title: Text(member.label),
                     subtitle: Text(
@@ -743,10 +825,30 @@ class _ServiceGroupEditScreenState extends State<_ServiceGroupEditScreen> {
     );
   }
 
+  List<ExitCandidate> _manualMembers(ServicePlanGroup? planGroup) {
+    final members = planGroup?.members ?? const <ExitCandidate>[];
+    final special = members
+        .where((m) => m.kind != ExitKind.subscription)
+        .toList();
+    final subs = members
+        .where((m) => m.kind == ExitKind.subscription)
+        .take(60)
+        .toList();
+    // Keep the current manual pick visible even past the cap.
+    final manual = members.where((m) => m.tag == group.manualExitTag);
+    return [
+      ...special,
+      for (final m in manual)
+        if (!special.contains(m) && !subs.contains(m)) m,
+      ...subs,
+    ];
+  }
+
   String _prefLabel(String pref) => switch (pref) {
     'proton' => 'Proton',
     'home' => '家宽',
-    'warp' => 'WARP（团队/免费）',
+    'masque' => 'MASQUE',
+    'warp' => 'WARP（团队/免费/MASQUE）',
     'subscription' => '订阅节点',
     _ => pref,
   };

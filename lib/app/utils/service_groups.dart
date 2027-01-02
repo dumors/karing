@@ -18,13 +18,14 @@
 //   subscription exits are the fallback.
 import 'dart:math';
 
-enum ExitKind { subscription, warpFree, warpTeam, home, proton }
+enum ExitKind { subscription, warpFree, warpTeam, warpMasque, home, proton }
 
 extension ExitKindName on ExitKind {
   String get key => switch (this) {
     ExitKind.subscription => 'subscription',
     ExitKind.warpFree => 'warp_free',
     ExitKind.warpTeam => 'warp_team',
+    ExitKind.warpMasque => 'warp_masque',
     ExitKind.home => 'home',
     ExitKind.proton => 'proton',
   };
@@ -33,13 +34,19 @@ extension ExitKindName on ExitKind {
     ExitKind.subscription => '订阅',
     ExitKind.warpFree => '免费WARP',
     ExitKind.warpTeam => '团队WARP',
+    ExitKind.warpMasque => 'MASQUE',
     ExitKind.home => '家宽',
     ExitKind.proton => 'Proton',
   };
 
-  /// Preference lists use coarse kinds: 'warp' covers free+team.
+  /// Preference lists use coarse kinds: 'warp' covers free+team WG
+  /// and the MASQUE (usque) exit; 'masque' names MASQUE alone.
   bool matchesPreference(String pref) => switch (pref) {
-    'warp' => this == ExitKind.warpFree || this == ExitKind.warpTeam,
+    'warp' =>
+      this == ExitKind.warpFree ||
+          this == ExitKind.warpTeam ||
+          this == ExitKind.warpMasque,
+    'masque' => this == ExitKind.warpMasque,
     'home' => this == ExitKind.home,
     'proton' => this == ExitKind.proton,
     'subscription' => this == ExitKind.subscription,
@@ -98,6 +105,10 @@ class ServiceGroup {
   bool enabled;
   List<String> domains;
   List<String> keywords;
+
+  /// IP CIDR ranges routed to this group (e.g. Telegram DC ranges:
+  /// clients connect to raw IPs, domain rules alone miss them).
+  List<String> ipCidrs;
   String region;
 
   /// Coarse exit preference order: home/proton/warp/subscription.
@@ -120,6 +131,7 @@ class ServiceGroup {
     this.enabled = true,
     List<String>? domains,
     List<String>? keywords,
+    List<String>? ipCidrs,
     this.region = '',
     List<String>? exitPreference,
     List<String>? raceKinds,
@@ -128,6 +140,7 @@ class ServiceGroup {
     this.builtin = false,
   }) : domains = domains ?? [],
        keywords = keywords ?? [],
+       ipCidrs = ipCidrs ?? [],
        exitPreference =
            exitPreference ?? ['proton', 'home', 'warp', 'subscription'],
        raceKinds = raceKinds ?? [];
@@ -146,6 +159,7 @@ class ServiceGroup {
     'enabled': enabled,
     'domains': domains,
     'keywords': keywords,
+    'ip_cidrs': ipCidrs,
     'region': region,
     'exit_preference': exitPreference,
     'race_kinds': raceKinds,
@@ -167,6 +181,7 @@ class ServiceGroup {
       enabled: json['enabled'] != false,
       domains: strings(json['domains']),
       keywords: strings(json['keywords']),
+      ipCidrs: strings(json['ip_cidrs']),
       region: json['region']?.toString() ?? '',
       exitPreference: strings(json['exit_preference']).isEmpty
           ? null
@@ -185,6 +200,48 @@ class ServiceGroup {
 /// deleted builtins never resurrect because the settings field then
 /// exists). Copilot/Gemini: Proton+home same-tier race, WARP/sub
 /// fallback. Streaming trio races everything on bandwidth.
+/// Telegram web/media domains (subdomains included via domain_suffix).
+const telegramDomains = [
+  'telegram.org',
+  't.me',
+  'telegram.me',
+  'telesco.pe',
+  'telegram.dog',
+  'tdesktop.com',
+  'telegra.ph',
+  'cdn-telegram.org',
+];
+
+/// Telegram DC IP ranges: native clients connect to raw IPs, so
+/// domain rules alone do not cover app traffic.
+const telegramIpCidrs = [
+  '149.154.160.0/20',
+  '91.108.4.0/22',
+  '91.108.8.0/22',
+  '91.108.12.0/22',
+  '91.108.16.0/22',
+  '91.108.20.0/22',
+  '91.108.56.0/22',
+  '95.161.64.0/20',
+  '185.76.151.0/24',
+];
+
+/// Fill a user-created empty "telegram" group with the built-in
+/// domains/IP ranges (it previously matched nothing and fell back
+/// to auto-select). Only fills when both lists are empty, so user
+/// edits are never overwritten. Returns true when filled.
+bool fillEmptyTelegramGroup(ServiceGroup group) {
+  final isTelegram =
+      group.id.toLowerCase() == 'telegram' ||
+      group.name.trim().toLowerCase() == 'telegram';
+  if (!isTelegram || group.domains.isNotEmpty || group.ipCidrs.isNotEmpty) {
+    return false;
+  }
+  group.domains = [...telegramDomains];
+  group.ipCidrs = [...telegramIpCidrs];
+  return true;
+}
+
 List<ServiceGroup> defaultServiceGroups() => [
   ServiceGroup(
     id: 'copilot',
@@ -255,6 +312,14 @@ List<ServiceGroup> defaultServiceGroups() => [
     name: 'PornHub',
     domains: ['cn.pornhub.com', 'pornhub.com', 'phncdn.com'],
     streaming: true,
+    builtin: true,
+  ),
+  ServiceGroup(
+    id: 'telegram',
+    name: 'Telegram',
+    domains: telegramDomains,
+    ipCidrs: telegramIpCidrs,
+    exitPreference: ['warp', 'subscription', 'proton', 'home'],
     builtin: true,
   ),
   ServiceGroup(
@@ -429,6 +494,8 @@ class ServicePlanGroup {
       {'domain_suffix': group.domains, 'outbound': selectorTag},
     if (group.keywords.isNotEmpty)
       {'domain_keyword': group.keywords, 'outbound': selectorTag},
+    if (group.ipCidrs.isNotEmpty)
+      {'ip_cidr': group.ipCidrs, 'outbound': selectorTag},
   ];
 }
 
@@ -488,7 +555,7 @@ ServicePlan planServiceGroups(
 
   for (final group in groups) {
     if (!group.enabled) continue;
-    if (group.domains.isEmpty && group.keywords.isEmpty) {
+    if (group.domains.isEmpty && group.keywords.isEmpty && group.ipCidrs.isEmpty) {
       skipped[group.id] = '未配置域名，已回退自动选择';
       continue;
     }
@@ -526,6 +593,18 @@ ServicePlan planServiceGroups(
           a.kind,
         ).compareTo(preferenceRank(group, b.kind));
         if (byRank != 0) return byRank;
+        // Anti-regression: an UNMEASURED MASQUE exit never squats
+        // as a group's default pick. It joins the race and earns
+        // the slot with measured latency/bandwidth; until then the
+        // previously-fast path (subscription / measured exits)
+        // stays in front within the same preference tier.
+        final aUnmeasuredMasque =
+            a.kind == ExitKind.warpMasque && a.latencyMs == null;
+        final bUnmeasuredMasque =
+            b.kind == ExitKind.warpMasque && b.latencyMs == null;
+        if (aUnmeasuredMasque != bUnmeasuredMasque) {
+          return aUnmeasuredMasque ? 1 : -1;
+        }
         final la = a.latencyMs ?? 1 << 30;
         final lb = b.latencyMs ?? 1 << 30;
         if (la != lb) return la.compareTo(lb);

@@ -20,6 +20,7 @@ import 'dart:math';
 
 import 'package:karing/app/local_services/connection_validator.dart';
 import 'package:karing/app/modules/server_manager.dart';
+import 'package:karing/app/modules/usque_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/clash_api.dart';
@@ -120,6 +121,12 @@ class VPNService {
   static Future<String?> Function(String tag)? selectorSwitchOverride;
   static String? ruleSetBaseDirOverride;
 
+  /// Test hook: fake UsqueManager (fake process) instead of the
+  /// real child-process host. Production leaves this null.
+  static UsqueManager? usqueManagerOverride;
+  static UsqueManager get usque =>
+      usqueManagerOverride ?? UsqueManager.instance;
+
   /// Reset static state between unit tests.
   static void resetForTest() {
     _state = FlutterVpnServiceState.disconnected;
@@ -142,6 +149,7 @@ class VPNService {
     validationOptionsOverride = null;
     selectorSwitchOverride = null;
     ruleSetBaseDirOverride = null;
+    usqueManagerOverride = null;
     lastServicePlan = null;
     lastExits = [];
     onEventStateChanged.clear();
@@ -643,8 +651,24 @@ class VPNService {
         );
       }
     }
+    // MASQUE (usque): start the child process BEFORE planning so
+    // the warp-masque socks outbound points at a live port. Failure
+    // is a warning + honest absence, never a dead exit squatting
+    // in the groups and never a blocked connection.
+    int? masquePort;
+    if (setting.exitPool.masqueEnabled) {
+      final result = await usque.ensureRunning(
+        team: setting.exitPool.masqueUseTeam,
+      );
+      masquePort = result.port;
+      if (result.error != null) {
+        options.warnings.add('${result.error}，本次已退回其他出口');
+      }
+    } else if (usque.running) {
+      await usque.stop();
+    }
     final specialTags = <String>{};
-    for (final exit in setting.exitPool.enabledExits()) {
+    for (final exit in setting.exitPool.enabledExits(masquePort: masquePort)) {
       allOutbounds.add(exit.endpoint);
       specialTags.add(exit.candidate.tag);
       exits.add(exit.candidate);
@@ -821,6 +845,16 @@ class VPNService {
       type,
     );
     options.warnings.addAll(config.route!.warnings);
+
+    // MASQUE loop guard (Windows TUN): usque's own QUIC to
+    // Cloudflare must go direct, never into the tunnel it feeds.
+    // Android needs no rule (app UID is disallowed from the TUN).
+    if (masquePort != null) {
+      config.route!.rules.insert(0, {
+        'process_name': ['usque.exe', 'libusque.so', 'usque'],
+        'outbound': kOutboundTagDirect,
+      });
+    }
 
     // Wrap route.final in a selector outbound so candidate
     // switching (validation walk, auto-apply after a speed test,
@@ -1192,6 +1226,7 @@ class VPNService {
     if (error != null) {
       _validating = false;
       _setState(FlutterVpnServiceState.disconnected);
+      await usque.stop();
       return ReturnResultError(
         '[${ConnectionFailureCategory.coreNotRunning.label}] '
         '核心启动失败，未显示已连接: ${error.message}',
@@ -1224,6 +1259,7 @@ class VPNService {
     if (error != null) {
       _validating = false;
       await FlutterVpnService.stop();
+      await usque.stop();
       _setState(FlutterVpnServiceState.disconnected);
       return ReturnResultError(
         '[${ConnectionFailureCategory.coreNotRunning.label}] '
@@ -1244,6 +1280,7 @@ class VPNService {
     _generation++;
     _validating = false;
     final error = await FlutterVpnService.stop();
+    await usque.stop();
     _setState(FlutterVpnServiceState.disconnected);
     await _applyAutoSystemProxy(false);
     return error == null ? null : convertErr(error);

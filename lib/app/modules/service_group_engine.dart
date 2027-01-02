@@ -16,6 +16,7 @@ import 'dart:io';
 
 import 'package:karing/app/local_services/vpn_service.dart';
 import 'package:karing/app/modules/server_manager.dart';
+import 'package:karing/app/modules/usque_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/utils/bandwidth_probe.dart';
 import 'package:karing/app/utils/clash_api.dart';
@@ -294,6 +295,11 @@ class ServiceGroupEngine {
               _scoreOf(b).latencyMs ?? 1 << 30,
             ),
           );
+      // Reserve the MASQUE slot BEFORE subscription candidates
+      // fill the cap, or it would never be measured at all.
+      for (final e in members.where((e) => e.kind == ExitKind.warpMasque)) {
+        add(e);
+      }
       for (final e in subsOnly) {
         add(e);
       }
@@ -301,6 +307,16 @@ class ServiceGroupEngine {
           .map((e) => _scores[e.tag]?.bandwidthEma ?? 0)
           .fold<double>(0, (a, b) => a > b ? a : b);
       for (final e in members.where((e) => e.kind != ExitKind.subscription)) {
+        // MASQUE always races in streaming groups (user: YouTube
+        // picks MASQUE for video): it is ONE candidate, probed
+        // under the same budget, and only wins with measured
+        // bandwidth — slow/unmeasured MASQUE is demoted by
+        // rankScores and never drags the subscription fast path.
+        // Other special exits keep the regression guard above.
+        if (e.kind == ExitKind.warpMasque) {
+          add(e);
+          continue;
+        }
         final bw = _scores[e.tag]?.bandwidthEma;
         if (subsOnly.isEmpty || (bw != null && bw > bestSubBw)) add(e);
       }
@@ -311,7 +327,11 @@ class ServiceGroupEngine {
     // window of the first few + any with known latency.
     var warpCount = 0;
     for (final e in members) {
-      if (e.kind == ExitKind.proton || e.kind == ExitKind.home) add(e);
+      if (e.kind == ExitKind.proton ||
+          e.kind == ExitKind.home ||
+          e.kind == ExitKind.warpMasque) {
+        add(e);
+      }
     }
     for (final e in members) {
       if (e.kind == ExitKind.warpFree || e.kind == ExitKind.warpTeam) {
@@ -396,6 +416,12 @@ class ServiceGroupEngine {
         addTarget(e);
       }
       for (final e in leaders.take(3)) {
+        addTarget(e);
+      }
+      // MASQUE gets a bandwidth slot every streaming race: that
+      // measurement is what lets it win YouTube (or be demoted
+      // when slow) instead of squatting on latency alone.
+      for (final e in leaders.where((e) => e.kind == ExitKind.warpMasque)) {
         addTarget(e);
       }
       for (final e
@@ -673,6 +699,10 @@ class ServiceGroupEngine {
         if (score == null || !score.alive) '当前出口未验证，自动检测中…',
         if (group.streaming && score?.bandwidthMbps == null)
           _bandwidthError[currentTag] ?? '带宽自动测速中…',
+        if (setting.exitPool.masqueEnabled &&
+            !UsqueManager.instance.running &&
+            !planGroup.members.any((m) => m.kind == ExitKind.warpMasque))
+          'MASQUE 未运行，已退回其他出口',
       ];
       final eval = evaluateGroupStatus(
         currentAlive: score?.alive ?? false,
@@ -902,9 +932,45 @@ class ServiceGroupEngine {
       pool.warpTeamEnabled = true;
       if (team.isNotEmpty) pool.warpTeamName = team;
       await SettingManager.save();
+      // Same enrollment JWT also registers the MASQUE (usque) team
+      // config while it is still fresh (~60s). Best-effort: WG team
+      // success is not undone if MASQUE registration fails; the
+      // MASQUE card has its own team-login button for a fresh JWT.
+      if (!pool.masqueTeamRegistered) {
+        final masqueError = await registerTeamMasque(jwt);
+        if (masqueError != null) {
+          onNotice?.call('团队 WARP 已登录；MASQUE 团队注册未完成：$masqueError');
+        }
+      }
       return null;
     } catch (e) {
       return e.toString();
     }
+  }
+
+  // --- MASQUE (usque) actions ------------------------------------------------
+  /// Free MASQUE registration; already-registered is a no-op.
+  static Future<String?> registerFreeMasque() async {
+    final error = await UsqueManager.instance.register(team: false);
+    if (error != null) return error;
+    final pool = SettingManager.getConfig().exitPool;
+    pool.masqueFreeRegistered = true;
+    pool.masqueEnabled = true;
+    if (!pool.masqueTeamRegistered) pool.masqueUseTeam = false;
+    await SettingManager.save();
+    return null;
+  }
+
+  /// Team MASQUE registration with the enrollment JWT from the
+  /// existing team-login flow (WebView redirect / paste fallback).
+  static Future<String?> registerTeamMasque(String jwt) async {
+    final error = await UsqueManager.instance.register(team: true, jwt: jwt);
+    if (error != null) return error;
+    final pool = SettingManager.getConfig().exitPool;
+    pool.masqueTeamRegistered = true;
+    pool.masqueEnabled = true;
+    pool.masqueUseTeam = true;
+    await SettingManager.save();
+    return null;
   }
 }

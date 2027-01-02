@@ -235,6 +235,20 @@ class FlutterVpnService {
     }
   }
 
+  /// Android nativeLibraryDir: the only directory Android 10+
+  /// allows exec from, where CI places libusque.so (MASQUE engine).
+  /// Null on desktop / when the native side is absent.
+  static Future<String?> getNativeLibraryDir() async {
+    if (DesktopCore.isDesktop) return null;
+    try {
+      return await _channel.invokeMethod<String>('getNativeLibraryDir');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// DEPRECATED: home statistics no longer come through the native
   /// channel (this stub only ever returned "", which the UI parsed
   /// as all-zero stats). Use ClashApi.getConnectionsStats against

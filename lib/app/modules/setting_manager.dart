@@ -1885,6 +1885,11 @@ class SettingConfig {
       serviceGroups = raw is List
           ? raw.map(ServiceGroup.fromJson).whereType<ServiceGroup>().toList()
           : <ServiceGroup>[];
+      // A user-created empty telegram group matched nothing; fill
+      // built-in domains + DC IP ranges once (never overwrites edits).
+      for (final group in serviceGroups) {
+        fillEmptyTelegramGroup(group);
+      }
     } else {
       // First upgrade: inject defaults once. Deleted builtins never
       // resurrect because the field exists from then on.

@@ -13,6 +13,7 @@ import 'dart:io';
 
 import 'package:karing/app/local_services/vpn_service.dart';
 import 'package:karing/app/modules/service_group_engine.dart';
+import 'package:karing/app/modules/usque_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/utils/service_groups.dart';
 import 'package:karing/app/utils/app_utils.dart';
@@ -26,7 +27,7 @@ class DiagnosticsExport {
   static final RegExp _longToken = RegExp(r'[A-Za-z0-9_\-]{32,}');
   static final RegExp _urlQuery = RegExp(r'(https?://[^\s?]+)\?[^\s]*');
   static final RegExp _kvSecret = RegExp(
-    r'(password|passwd|secret|token|uuid|private_key|pre_shared_key|authorization|cookie|client_key|certificate)(\s*[:=]\s*)\S+',
+    r'(password|passwd|secret|token|access_token|uuid|private_key|pre_shared_key|authorization|cookie|client_key|certificate|jwt)(\s*[:=]\s*)\S+',
     caseSensitive: false,
   );
 
@@ -241,6 +242,21 @@ class DiagnosticsExport {
         'warp_team=${pool.warpTeam != null}/${pool.warpTeamEnabled} '
         'proton=${pool.protonExits.map((p) => '${p.label}:${p.enabled}').join(',')}',
       );
+      final usque = UsqueManager.instance;
+      buf.writeln(
+        'masque enabled=${pool.masqueEnabled} use_team=${pool.masqueUseTeam} '
+        'free_registered=${pool.masqueFreeRegistered} '
+        'team_registered=${pool.masqueTeamRegistered} '
+        'running=${usque.running} port=${usque.port} '
+        'restarts=${usque.consecutiveRestarts} '
+        'last_error=${redact(usque.lastError)}',
+      );
+      if (usque.logTail.isNotEmpty) {
+        buf.writeln('--- usque log tail (redacted) ---');
+        for (final line in usque.logTail) {
+          buf.writeln(redact(line));
+        }
+      }
       for (final status in await ServiceGroupEngine.statuses()) {
         buf.writeln(
           'group ${status.group.id} enabled=${status.group.enabled} '

@@ -1,9 +1,12 @@
 // Exit pool: WARP (free + Zero Trust team), VPNGate home exits and
-// user-imported Proton configs, all as official sing-box endpoints.
+// user-imported Proton configs, all as official sing-box endpoints,
+// plus the MASQUE exit (usque child process exposing a local SOCKS5,
+// see UsqueManager; official sing-box 1.14 has no MASQUE itself).
 //
-// * WARP runs over WireGuard only: official sing-box 1.14 has no
-//   MASQUE, so no MASQUE is promised. WG may fail on some networks;
-//   the engine then falls back instead of squatting.
+// * WARP WireGuard may fail on some networks; the engine then falls
+//   back instead of squatting. MASQUE is a plain socks outbound to
+//   127.0.0.1:<usque port> and races as an ordinary exit candidate:
+//   unmeasured/slow MASQUE is demoted, never squats (see planner).
 // * Home exits are VPNGate OpenVPN volunteers (TCP, dialed through
 //   the urltest carrier so sites see the volunteer), 6-8 slots,
 //   dead slots are replaced on refresh.
@@ -1055,8 +1058,24 @@ ProtonExit importProtonConfig(
   );
 }
 
+/// Tag of the MASQUE (usque local SOCKS5) outbound. Excluded from
+/// the core urltest group: it must earn traffic through the service
+/// -group race, not the core's latency-only auto-select.
+const String kMasqueTag = 'warp-masque';
+
+/// sing-box socks outbound pointing at the usque child process.
+Map<String, dynamic> masqueSocksOutbound(int port) => {
+  'type': 'socks',
+  'tag': kMasqueTag,
+  'server': '127.0.0.1',
+  'server_port': port,
+  'version': '5',
+};
+
 /// Persisted exit-pool state (local settings only; credentials in
 /// here never leave the device except to their own servers).
+/// MASQUE credentials are NOT here: usque keeps them in its own
+/// config.json under the app-private profile dir (UsqueManager).
 class ExitPoolConfig {
   bool homeEnabled = false;
   List<HomeExitSlot> homeSlots = [];
@@ -1067,6 +1086,14 @@ class ExitPoolConfig {
   String warpTeamName = '';
   List<ProtonExit> protonExits = [];
 
+  /// MASQUE (usque) exit: enabled flag + which registration serves
+  /// it (team config preferred once registered) + registration
+  /// mirrors for UI (the config files on disk are the truth).
+  bool masqueEnabled = false;
+  bool masqueUseTeam = false;
+  bool masqueFreeRegistered = false;
+  bool masqueTeamRegistered = false;
+
   Map<String, dynamic> toJson() => {
     'home_enabled': homeEnabled,
     'home_slots': homeSlots.map((s) => s.toJson()).toList(),
@@ -1076,6 +1103,10 @@ class ExitPoolConfig {
     'warp_team': warpTeam?.toJson(),
     'warp_team_name': warpTeamName,
     'proton_exits': protonExits.map((p) => p.toJson()).toList(),
+    'masque_enabled': masqueEnabled,
+    'masque_use_team': masqueUseTeam,
+    'masque_free_registered': masqueFreeRegistered,
+    'masque_team_registered': masqueTeamRegistered,
   };
 
   static ExitPoolConfig fromJson(Object? json) {
@@ -1099,12 +1130,21 @@ class ExitPoolConfig {
               .whereType<ProtonExit>()
               .toList()
         : [];
+    config.masqueEnabled = json['masque_enabled'] == true;
+    config.masqueUseTeam = json['masque_use_team'] == true;
+    config.masqueFreeRegistered = json['masque_free_registered'] == true;
+    config.masqueTeamRegistered = json['masque_team_registered'] == true;
     return config;
   }
 
+  String get masqueLabel => masqueUseTeam ? 'MASQUE（团队）' : 'MASQUE（免费）';
+
   /// Endpoint maps + candidates for every enabled special exit.
+  /// [masquePort] is the live usque SOCKS port (UsqueManager);
+  /// without it (process not running) MASQUE is honestly absent
+  /// instead of a dead outbound squatting in every group.
   List<({ExitCandidate candidate, Map<String, dynamic> endpoint})>
-  enabledExits() {
+  enabledExits({int? masquePort}) {
     final result =
         <({ExitCandidate candidate, Map<String, dynamic> endpoint})>[];
     if (homeEnabled) {
@@ -1155,6 +1195,16 @@ class ExitPoolConfig {
           region: proton.region,
         ),
         endpoint: proton.endpoint,
+      ));
+    }
+    if (masqueEnabled && masquePort != null && masquePort > 0) {
+      result.add((
+        candidate: ExitCandidate(
+          tag: kMasqueTag,
+          kind: ExitKind.warpMasque,
+          label: masqueLabel,
+        ),
+        endpoint: masqueSocksOutbound(masquePort),
       ));
     }
     return result;

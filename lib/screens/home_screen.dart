@@ -24,6 +24,7 @@ import 'package:karing/app/modules/board_provider_notice_manager.dart';
 import 'package:karing/app/modules/notice_manager.dart';
 import 'package:karing/app/modules/proxy_cluster.dart';
 import 'package:karing/app/modules/service_group_engine.dart';
+import 'package:karing/app/modules/usque_manager.dart';
 import 'package:karing/app/modules/remote_config_manager.dart';
 import 'package:karing/app/modules/server_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
@@ -1121,6 +1122,15 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     };
     ServiceGroupEngine.onReloadNeeded = (reason) async {
       await setServerAndReload(reason);
+    };
+    // MASQUE (usque) restarted on a new port after a conflict:
+    // reload so warp-masque points at the live port. Same-port
+    // restarts need nothing (config stays valid).
+    UsqueManager.instance.onPortChanged = (newPort) async {
+      await setServerAndReload('MASQUE 端口变更 $newPort');
+    };
+    UsqueManager.instance.onNotice = (message) {
+      if (mounted) _showNotifyContent(message);
     };
     AutoLatencyManager.start();
     // Reopen case: lifecycle resume may have fired before this

@@ -25,6 +25,9 @@ env:
   FLUTTER_VERSION: '3.50.3'
   GO_VERSION: '1.26.0'
   SING_BOX_VERSION: 'v1.14.13'
+  # usque MASQUE engine (MIT), built from source by
+  # tools/build-usque.sh; commit pinned inside the script.
+  USQUE_VERSION: 'v5.0.0'
 
 jobs:
   android-arm64:
@@ -74,6 +77,18 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           mkdir -p "$RUNNER_TEMP/ci-logs"
           bash tools/build-libbox.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/libbox.txt"
+
+      # usque MASQUE engine -> jniLibs/arm64-v8a/libusque.so, exec'd
+      # from nativeLibraryDir at runtime. Script pins Go 1.27.5 via
+      # GOTOOLCHAIN (usque go.mod) without raising the libbox Go.
+      - name: Build usque MASQUE engine (android arm64)
+        shell: bash
+        env:
+          USQUE_WORK: ${{ runner.temp }}/usque
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          bash tools/build-usque.sh android-arm64 2>&1 | tee "$RUNNER_TEMP/ci-logs/usque.txt"
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -186,6 +201,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-logs-tv"
           bash tools/build-libbox.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/libbox.txt"
 
+      # usque MASQUE engine -> jniLibs/armeabi-v7a/libusque.so.
+      # android/arm needs cgo external linking, so the script builds
+      # with the NDK clang installed above (API 26 = minSdk).
+      - name: Build usque MASQUE engine (android armv7, NDK cgo)
+        shell: bash
+        env:
+          USQUE_WORK: ${{ runner.temp }}/usque
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          mkdir -p "$RUNNER_TEMP/ci-logs-tv"
+          bash tools/build-usque.sh android-armv7 2>&1 | tee "$RUNNER_TEMP/ci-logs-tv/usque.txt"
+          ls -lh android/app/src/main/jniLibs/armeabi-v7a/
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -238,6 +266,19 @@ jobs:
           git clone --depth 1 --branch "$SING_BOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
           cd "$RUNNER_TEMP/sing-box"
           GOOS=windows GOARCH=amd64 go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn -o "$GITHUB_WORKSPACE/bind/windows/core/sing-box.exe" ./cmd/sing-box 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/core-build.txt"
+          ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
+
+      # usque MASQUE engine -> bind/windows/core/usque.exe, packaged
+      # next to EasyLink.exe as core/usque.exe by windows/CMakeLists.
+      # USQUE_ROOT keeps output paths in Windows form for go.exe.
+      - name: Build usque MASQUE engine (windows amd64)
+        shell: bash
+        env:
+          USQUE_WORK: ${{ runner.temp }}/usque
+          USQUE_ROOT: ${{ github.workspace }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs-win"
+          bash tools/build-usque.sh windows-amd64 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/usque.txt"
           ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
 
       # TUN on Windows needs wintun.dll next to sing-box.exe. Best

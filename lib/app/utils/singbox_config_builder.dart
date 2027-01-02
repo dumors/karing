@@ -314,10 +314,7 @@ class SingboxConfigBuilder {
       final endpoint = normalizeWireguardEndpoint(
         raw.isNotEmpty
             ? raw
-            : {
-                'server': server.server,
-                'server_port': server.serverport,
-              },
+            : {'server': server.server, 'server_port': server.serverport},
         tag: server.tag,
       );
       if (endpoint == null) {
@@ -378,7 +375,12 @@ class SingboxConfigBuilder {
     if (server.serverport > 0) {
       outbound['server_port'] = server.serverport;
     }
-    final needsServer = !{'wireguard', 'tailscale', 'tor', 'openvpn-client'}.contains(type);
+    final needsServer = !{
+      'wireguard',
+      'tailscale',
+      'tor',
+      'openvpn-client',
+    }.contains(type);
     if (needsServer &&
         (outbound['server'] == null || outbound['server'].toString().isEmpty)) {
       return null;
@@ -770,14 +772,17 @@ class SingboxConfigBuilder {
     mainMembers = mainMembers
         .where((tag) => byTag[tag]?['detour'] != kOutboundTagUrltest)
         .toList();
+    // MASQUE (warp-masque) never joins the core latency-only
+    // urltest: unmeasured/slow MASQUE must not squat as the final
+    // outbound. It earns traffic only through the service-group
+    // bandwidth race / manual pick (YouTube etc.).
+    mainMembers.remove('warp-masque');
     result.add(
       urltestGroup(
         kOutboundTagUrltest,
         mainMembers.isEmpty
             ? nodeTags
-                  .where(
-                    (tag) => byTag[tag]?['detour'] != kOutboundTagUrltest,
-                  )
+                  .where((tag) => byTag[tag]?['detour'] != kOutboundTagUrltest)
                   .toList()
             : mainMembers,
       ),
@@ -788,9 +793,9 @@ class SingboxConfigBuilder {
     final plan = settings.servicePlan;
     if (plan != null) {
       for (final group in plan.groups) {
-        final members = expandTags(group.members.map((m) => m.tag))
-            .where(byTag.containsKey)
-            .toList();
+        final members = expandTags(
+          group.members.map((m) => m.tag),
+        ).where(byTag.containsKey).toList();
         if (members.isEmpty) continue;
         result.add({
           'type': 'selector',

@@ -152,6 +152,10 @@ class VpnServicePlugin :
                 }
             }
             "getState" -> result.success(VpnServiceImpl.getCurrentState().dartName)
+            // MASQUE engine (libusque.so) is exec'd from here;
+            // Android 10+ forbids exec from the data directory.
+            "getNativeLibraryDir" ->
+                result.success(context.applicationInfo.nativeLibraryDir)
             "getSystemVersion" -> result.success(Build.VERSION.SDK_INT.toString())
             "getAppGroupDirectory" -> result.success(context.filesDir.absolutePath)
             "isServiceAuthorized" -> result.success(true)

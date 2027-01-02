@@ -252,4 +252,78 @@ void main() {
       ).writeAsStringSync(const JsonEncoder.withIndent('  ').convert(config));
     }
   });
+
+  test('MASQUE socks outbound joins YouTube selector, never urltest', () {
+    final pool = ExitPoolConfig()
+      ..masqueEnabled = true
+      ..masqueUseTeam = true
+      ..masqueTeamRegistered = true;
+    // No live usque port -> honestly absent.
+    expect(pool.enabledExits(), isEmpty);
+    final masque = pool.enabledExits(masquePort: 19080).single;
+    expect(masque.candidate.tag, kMasqueTag);
+    expect(masque.candidate.kind, ExitKind.warpMasque);
+    expect(masque.candidate.label, 'MASQUE（团队）');
+    expect(masque.endpoint, {
+      'type': 'socks',
+      'tag': 'warp-masque',
+      'server': '127.0.0.1',
+      'server_port': 19080,
+      'version': '5',
+    });
+
+    final exits = <ExitCandidate>[
+      const ExitCandidate(
+        tag: 'jp-fast',
+        kind: ExitKind.subscription,
+        label: 'jp-fast',
+        region: 'JP',
+        latencyMs: 219,
+      ),
+      masque.candidate,
+    ];
+    final plan = planServiceGroups(defaultServiceGroups(), exits);
+    SingboxConfigBuilder.settings = SingboxBuilderSettings()
+      ..servicePlan = plan
+      ..urltestMembers = pickUrltestMembers(exits, currentTag: 'jp-fast')
+      ..finalOutboundTag = 'urltest'
+      ..tunEnable = false;
+    final outbounds = SingboxConfigBuilder.outbounds(
+      'urltest',
+      exits.map((e) => e.tag).toSet(),
+      {},
+      {'type': 'urltest', 'tag': 'urltest', 'outbounds': <String>[]},
+      [
+        {
+          'type': 'socks',
+          'tag': 'jp-fast',
+          'server': '127.0.0.1',
+          'server_port': 11080,
+        },
+        masque.endpoint,
+      ],
+      null,
+      {},
+      [],
+      null,
+      null,
+      SingboxExportType.karing,
+    );
+    expect(outbounds.error, isNull, reason: '${outbounds.error}');
+    final list = outbounds.data!;
+    final urltest =
+        list.firstWhere((o) => o is Map && o['tag'] == 'urltest') as Map;
+    expect(urltest['outbounds'], isNot(contains('warp-masque')));
+    final youtube =
+        list.firstWhere((o) => o is Map && o['tag'] == 'svc-youtube') as Map;
+    expect(youtube['outbounds'], contains('warp-masque'));
+    // Unmeasured MASQUE is not the YouTube default.
+    expect(youtube['default'], 'jp-fast');
+
+    // Settings round-trip keeps MASQUE flags.
+    final restored = ExitPoolConfig.fromJson(pool.toJson());
+    expect(restored.masqueEnabled, isTrue);
+    expect(restored.masqueUseTeam, isTrue);
+    expect(restored.masqueTeamRegistered, isTrue);
+  });
 }

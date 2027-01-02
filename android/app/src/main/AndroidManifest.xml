@@ -53,7 +53,12 @@
             <data android:scheme="file" />
         </intent>
     </queries>
+    <!-- extractNativeLibs: libusque.so (MASQUE engine) is exec'd from
+         nativeLibraryDir; it must be extracted to disk on install,
+         not left compressed inside the APK. Matches
+         packagingOptions.jniLibs.useLegacyPackaging=true. -->
     <application android:label="EasyLink" android:name=".MyApplication"
+        android:extractNativeLibs="true"
         android:usesCleartextTraffic="true"
         android:banner="@mipmap/ic_tv_banner"
         android:icon="@mipmap/ic_launcher">

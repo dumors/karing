@@ -436,6 +436,201 @@ void main() {
       expect(ranked.first.tag, 'sub');
     });
 
+    test('MASQUE in YouTube members, unmeasured never default', () {
+      final plan = planServiceGroups(defaultServiceGroups(), [
+        sub('jp-fast', 'JP', 219),
+        const ExitCandidate(
+          tag: 'warp-masque',
+          kind: ExitKind.warpMasque,
+          label: 'MASQUE（团队）',
+        ),
+        const ExitCandidate(
+          tag: 'home-1',
+          kind: ExitKind.home,
+          label: '家宽JP-1',
+          region: 'JP',
+          latencyMs: 350,
+        ),
+      ]);
+      final youtubePlan = plan.byId('youtube')!;
+      // Manually selectable for video...
+      expect(youtubePlan.members.map((m) => m.tag), contains('warp-masque'));
+      // ...but unmeasured MASQUE does not squat as default.
+      expect(youtubePlan.defaultTag, 'jp-fast');
+      // Copilot still home-first (MASQUE is warp-tier fallback).
+      final copilot = plan.byId('copilot')!;
+      expect(copilot.members.first.tag, 'home-1');
+      expect(copilot.defaultTag, 'home-1');
+    });
+
+    test('slow measured MASQUE demoted below subscription fast path', () {
+      final ranked = rankScores(youtube(), const [
+        ExitScore(
+          tag: 'warp-masque',
+          kind: ExitKind.warpMasque,
+          latencyMs: 140,
+          bandwidthMbps: 11,
+          successes: 5,
+        ),
+        ExitScore(
+          tag: 'sub-fast',
+          kind: ExitKind.subscription,
+          latencyMs: 210,
+          bandwidthMbps: 62,
+          successes: 5,
+        ),
+      ]);
+      expect(ranked.first.tag, 'sub-fast');
+      // And it does not steal the group from a good current sub.
+      final decision = decideGroupSwitch(
+        group: youtube(),
+        currentTag: 'sub-fast',
+        scores: const [
+          ExitScore(
+            tag: 'warp-masque',
+            kind: ExitKind.warpMasque,
+            latencyMs: 140,
+            bandwidthMbps: 11,
+            successes: 5,
+          ),
+          ExitScore(
+            tag: 'sub-fast',
+            kind: ExitKind.subscription,
+            latencyMs: 210,
+            bandwidthMbps: 62,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(decision.shouldSwitch, isFalse);
+    });
+
+    test('fast measured MASQUE wins YouTube race', () {
+      final decision = decideGroupSwitch(
+        group: youtube(),
+        currentTag: 'sub',
+        scores: const [
+          ExitScore(
+            tag: 'warp-masque',
+            kind: ExitKind.warpMasque,
+            latencyMs: 160,
+            bandwidthMbps: 78,
+            successes: 5,
+          ),
+          ExitScore(
+            tag: 'sub',
+            kind: ExitKind.subscription,
+            latencyMs: 220,
+            bandwidthMbps: 30,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(decision.shouldSwitch, isTrue);
+      expect(decision.targetTag, 'warp-masque');
+    });
+
+    test('manual MASQUE pick is not overridden by auto race', () {
+      final group = youtube()..manualExitTag = 'warp-masque';
+      final decision = decideGroupSwitch(
+        group: group,
+        currentTag: 'warp-masque',
+        scores: const [
+          ExitScore(
+            tag: 'warp-masque',
+            kind: ExitKind.warpMasque,
+            latencyMs: 300,
+            bandwidthMbps: 20,
+            successes: 3,
+          ),
+          ExitScore(
+            tag: 'sub-fast',
+            kind: ExitKind.subscription,
+            latencyMs: 180,
+            bandwidthMbps: 90,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(decision.shouldSwitch, isFalse);
+      // Dead manual MASQUE falls back with a notice.
+      final dead = decideGroupSwitch(
+        group: group,
+        currentTag: 'warp-masque',
+        scores: const [
+          ExitScore(tag: 'warp-masque', kind: ExitKind.warpMasque),
+          ExitScore(
+            tag: 'sub-fast',
+            kind: ExitKind.subscription,
+            latencyMs: 180,
+            bandwidthMbps: 90,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(dead.shouldSwitch, isTrue);
+      expect(dead.targetTag, 'sub-fast');
+      expect(dead.notify, isTrue);
+    });
+
+    test('custom group (telegram) can manually pick MASQUE too', () {
+      // User: 不光 YouTube，选谁走 MASQUE 就走 MASQUE — every
+      // group, streaming or not, custom or builtin, lists MASQUE
+      // as a manual exit and respects the pick.
+      final telegram = ServiceGroup(
+        id: 'custom-telegram',
+        name: 'Telegram',
+        domains: ['telegram.org', 't.me'],
+        manualExitTag: 'warp-masque',
+      );
+      final plan = planServiceGroups(
+        [...defaultServiceGroups(), telegram],
+        [
+          sub('jp-fast', 'JP', 219),
+          const ExitCandidate(
+            tag: 'warp-masque',
+            kind: ExitKind.warpMasque,
+            label: 'MASQUE（团队）',
+          ),
+          const ExitCandidate(
+            tag: 'home-1',
+            kind: ExitKind.home,
+            label: '家宽JP-1',
+            region: 'JP',
+            latencyMs: 350,
+          ),
+        ],
+      );
+      for (final group in plan.groups) {
+        expect(
+          group.members.map((m) => m.tag),
+          contains('warp-masque'),
+          reason: '${group.group.id} must list MASQUE',
+        );
+      }
+      final planned = plan.byId('custom-telegram')!;
+      expect(planned.defaultTag, 'warp-masque');
+      final decision = decideGroupSwitch(
+        group: telegram,
+        currentTag: 'warp-masque',
+        scores: const [
+          ExitScore(
+            tag: 'warp-masque',
+            kind: ExitKind.warpMasque,
+            latencyMs: 400,
+            successes: 2,
+          ),
+          ExitScore(
+            tag: 'jp-fast',
+            kind: ExitKind.subscription,
+            latencyMs: 150,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(decision.shouldSwitch, isFalse);
+    });
+
     test('4K-good current still yields to >1.8x faster measured exit', () {
       final decision = decideGroupSwitch(
         group: youtube(),
@@ -461,4 +656,19 @@ void main() {
       expect(decision.targetTag, 'sub-fast');
     });
   });
+  test('telegram builtin domains + DC ip ranges; empty custom filled', () {
+    final tg = defaultServiceGroups().firstWhere((g) => g.id == 'telegram');
+    expect(tg.domains, containsAll(['telegram.org', 't.me', 'telesco.pe']));
+    expect(tg.ipCidrs, contains('149.154.160.0/20'));
+    final empty = ServiceGroup(id: 'telegram', name: 'telegram');
+    expect(fillEmptyTelegramGroup(empty), isTrue);
+    expect(empty.domains, isNotEmpty);
+    expect(empty.ipCidrs, isNotEmpty);
+    final edited = ServiceGroup(id: 'telegram', name: 'telegram', domains: ['example.com']);
+    expect(fillEmptyTelegramGroup(edited), isFalse);
+    expect(edited.domains, ['example.com']);
+    final round = ServiceGroup.fromJson(tg.toJson())!;
+    expect(round.ipCidrs, tg.ipCidrs);
+  });
+
 }

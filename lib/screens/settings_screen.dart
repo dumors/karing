@@ -19,6 +19,7 @@ import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/accessibility_utils.dart';
 import 'package:karing/app/utils/cloudflare_warp_api.dart';
+import 'package:karing/app/utils/desktop_launch_at_startup.dart';
 import 'package:karing/app/utils/device_utils.dart';
 import 'package:karing/app/utils/diagnostics_export.dart';
 import 'package:karing/app/utils/file_utils.dart';
@@ -945,15 +946,13 @@ class _SettingScreenState extends LasyRenderingState<SettingsScreen> {
             GroupItemOptions(
               switchOptions: GroupItemSwitchOptions(
                 name: tcontext.SettingsScreen.launchAtStartup,
-                switchValue: await VPNService.getLaunchAtStartup(),
+                switchValue: await DesktopLaunchAtStartup.isEnabled(),
                 onSwitch: (bool value) async {
-                  ReturnResultError? err = await VPNService.setLaunchAtStartup(
-                    value,
-                  );
+                  String? err = await DesktopLaunchAtStartup.setEnabled(value);
                   if (err != null) {
                     DialogUtils.showAlertDialog(
                       context,
-                      err.message,
+                      err,
                       showCopy: true,
                       showFAQ: true,
                       withVersion: true,
