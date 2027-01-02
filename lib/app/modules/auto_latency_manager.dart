@@ -69,6 +69,10 @@ class AutoLatencyManager {
     _degradedTimer = Timer.periodic(kDegradedCheckInterval, (_) {
       checkDegraded();
     });
+    // Full automation: connect/resume/periodic bandwidth measure +
+    // fastest-pick for streaming groups, collapse recovery. The
+    // user never has to tap a speed-test button.
+    ServiceGroupEngine.startAutomation();
     // Manual speed test finished -> apply the result immediately
     // (switch to fastest measured) unless the user locked the
     // current node. Our own candidate probing does not go through
@@ -81,6 +85,7 @@ class AutoLatencyManager {
   }
 
   static void stop() {
+    ServiceGroupEngine.stopAutomation();
     _degradedTimer?.cancel();
     _degradedTimer = null;
     _started = false;
@@ -113,7 +118,9 @@ class AutoLatencyManager {
     if (!await VPNService.getStarted()) return;
     final newest = newestMeasurement();
     if (!isLatencyStale(newest, DateTime.now())) {
-      Log.d('auto-latency: resume, latency data fresh, skip');
+      // Latency fresh, but streaming bandwidth may be unknown/stale:
+      // the engine tick measures it automatically on resume.
+      await ServiceGroupEngine.autoTick();
       return;
     }
     Log.d(

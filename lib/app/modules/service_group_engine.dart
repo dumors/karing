@@ -63,6 +63,18 @@ class ServiceGroupEngine {
   static final Map<String, DateTime> _lastSwitchAt = {};
   static final Map<String, String> _lastSwitchReason = {};
   static bool _running = false;
+  static Timer? _autoTimer;
+  static int _collapseSamples = 0;
+  static final Map<String, String> _bandwidthError = {};
+  static String _progress = '';
+
+  /// Live progress for the service page ("正在测 YouTube 带宽…").
+  static String get progress => _progress;
+  static void Function(String message)? onProgress;
+  static void _setProgress(String message) {
+    _progress = message;
+    onProgress?.call(message);
+  }
 
   /// Called after exit-pool changes that need a config reload
   /// (home slot replaced). Home screen registers the reload.
@@ -75,6 +87,8 @@ class ServiceGroupEngine {
   static String? lastSwitchReason(String groupId) => _lastSwitchReason[groupId];
 
   static void resetForTest() {
+    _bandwidthError.clear();
+    _progress = '';
     _scores.clear();
     _currentPick.clear();
     _lastSwitchAt.clear();
@@ -125,6 +139,32 @@ class ServiceGroupEngine {
   static void _recordBandwidth(String tag, double mbps) {
     final state = _scores.putIfAbsent(tag, _ScoreState.new);
     state.bandwidthEma = ema(state.bandwidthEma, mbps);
+    _bandwidthError.remove(tag);
+    _budget.markBandwidthSuccess(tag, DateTime.now());
+    // Persist so restart keeps the measurement (was in-memory only,
+    // every launch showed 未测带宽 again).
+    final setting = SettingManager.getConfig();
+    setting.exitBandwidthMbps[tag] = state.bandwidthEma!;
+    setting.exitBandwidthAtMs[tag] =
+        DateTime.now().millisecondsSinceEpoch;
+    SettingManager.save();
+  }
+
+  static bool _persistedLoaded = false;
+  static void _loadPersistedBandwidth() {
+    if (_persistedLoaded) return;
+    _persistedLoaded = true;
+    final setting = SettingManager.getConfig();
+    setting.exitBandwidthMbps.forEach((tag, mbps) {
+      if (mbps > 0) {
+        _scores.putIfAbsent(tag, _ScoreState.new).bandwidthEma = mbps;
+      }
+    });
+  }
+
+  static DateTime? bandwidthMeasuredAt(String tag) {
+    final ms = SettingManager.getConfig().exitBandwidthAtMs[tag];
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
   }
 
   static ExitScore _scoreOf(ExitCandidate exit, {int? freshLatency}) {
@@ -169,18 +209,31 @@ class ServiceGroupEngine {
   }
 
   /// Bandwidth probe for one streaming candidate: switch the group
-  /// selector to it, download the service page through the mixed
-  /// inbound (capped 3MB / 3s), restore happens in the caller via
-  /// the switch decision. Globally single, 30min repeat guard,
-  /// never while playing.
+  /// selector to it and download through the mixed inbound.
+  ///
+  /// Root-cause fixes vs the first version (real-device: groups
+  /// stuck on 未测带宽, 4K buffering):
+  /// * target page fetched with Accept-Encoding: identity and
+  ///   autoUncompress off — compressed homepages are ~40-260KB and
+  ///   never reached the old 256KB floor, so every probe returned
+  ///   null silently; identity bodies are 0.3-1.3MB;
+  /// * repeat fetches until 2MB or the 6s deadline so the number
+  ///   is sustained throughput, not one small page;
+  /// * floor lowered to 64KB, timing from first byte;
+  /// * failures record a human reason shown in the status card
+  ///   instead of a silent 未测带宽;
+  /// * force (explicit user tap / collapsed playback) bypasses
+  ///   the playing pause and the repeat guard.
   static Future<double?> _probeBandwidth(
     ServicePlanGroup planGroup,
-    ExitCandidate exit,
-  ) async {
+    ExitCandidate exit, {
+    bool force = false,
+  }) async {
     if (!_budget.tryAcquireBandwidth(
       exit.tag,
       playing: _playing,
       now: DateTime.now(),
+      force: force,
     )) {
       return _scores[exit.tag]?.bandwidthEma;
     }
@@ -191,39 +244,72 @@ class ServiceGroupEngine {
         exit.tag,
         why: 'bandwidth probe',
       );
-      if (error != null) return null;
+      if (error != null) {
+        _bandwidthError[exit.tag] = '切换出口失败';
+        return null;
+      }
       _currentPick[planGroup.group.id] = exit.tag;
+      _setProgress(
+        '正在测 ${planGroup.group.name} 带宽：${exit.label}…',
+      );
       final client = HttpClient()
-        ..connectionTimeout = ProbeBudget.bandwidthTimeout
+        ..connectionTimeout = const Duration(seconds: 4)
+        ..autoUncompress = false
         ..findProxy = (uri) => 'PROXY 127.0.0.1:${setting.proxy.mixedRulePort}';
-      final started = DateTime.now();
       var bytes = 0;
+      DateTime? firstByteAt;
+      Object? lastError;
+      final deadline = DateTime.now().add(ProbeBudget.bandwidthTimeout);
       try {
-        final request = await client
-            .getUrl(Uri.parse(planGroup.group.probeUrl))
-            .timeout(ProbeBudget.bandwidthTimeout);
-        request.headers.set(HttpHeaders.userAgentHeader, 'EasyLink/0.0.1');
-        final response = await request.close().timeout(
-          ProbeBudget.bandwidthTimeout,
-        );
-        await for (final chunk in response.timeout(
-          ProbeBudget.bandwidthTimeout,
-        )) {
-          bytes += chunk.length;
-          if (bytes >= ProbeBudget.bandwidthCapBytes) break;
-          if (DateTime.now().difference(started) >
-              ProbeBudget.bandwidthTimeout) {
+        while (bytes < ProbeBudget.bandwidthCapBytes &&
+            DateTime.now().isBefore(deadline)) {
+          final request = await client
+              .getUrl(Uri.parse(planGroup.group.probeUrl))
+              .timeout(const Duration(seconds: 4));
+          request.headers.set(
+            HttpHeaders.userAgentHeader,
+            'Mozilla/5.0 (Linux; Android 14) EasyLink/0.0.1',
+          );
+          request.headers.set(
+            HttpHeaders.acceptEncodingHeader,
+            'identity',
+          );
+          final response = await request.close().timeout(
+            const Duration(seconds: 4),
+          );
+          if (response.statusCode >= 400) {
+            lastError = 'HTTP ${response.statusCode}';
+            await response.drain<void>().timeout(
+              const Duration(seconds: 2),
+              onTimeout: () {},
+            );
             break;
           }
+          await for (final chunk in response.timeout(
+            const Duration(seconds: 3),
+          )) {
+            firstByteAt ??= DateTime.now();
+            bytes += chunk.length;
+            if (bytes >= ProbeBudget.bandwidthCapBytes) break;
+            if (DateTime.now().isAfter(deadline)) break;
+          }
+          // One identity homepage is usually enough; loop only
+          // when it was tiny and time remains.
+          if (bytes >= 512 * 1024) break;
         }
-      } catch (_) {
-        // Partial download still estimates throughput when enough
-        // bytes arrived; otherwise no bandwidth claim.
+      } catch (e) {
+        lastError = e;
       } finally {
         client.close(force: true);
       }
-      final seconds = DateTime.now().difference(started).inMilliseconds / 1000;
-      if (bytes < 256 * 1024 || seconds <= 0) return null;
+      final end = DateTime.now();
+      if (bytes < 64 * 1024 || firstByteAt == null) {
+        _bandwidthError[exit.tag] =
+            '带宽测速失败（${lastError == null ? '只下载到 ${bytes ~/ 1024}KB' : '连接失败'}），稍后自动重试';
+        return null;
+      }
+      var seconds = end.difference(firstByteAt).inMilliseconds / 1000;
+      if (seconds < 0.2) seconds = 0.2;
       final mbps = bytes * 8 / seconds / 1e6;
       _recordBandwidth(exit.tag, mbps);
       return mbps;
@@ -293,7 +379,9 @@ class ServiceGroupEngine {
   static Future<void> refreshGroup(
     ServicePlanGroup planGroup, {
     bool afterManualTest = false,
+    bool forceBandwidth = false,
   }) async {
+    _loadPersistedBandwidth();
     final group = planGroup.group;
     final currentTag = await _currentPickOf(planGroup);
     final candidates = _candidatesFor(planGroup, currentTag);
@@ -313,12 +401,25 @@ class ServiceGroupEngine {
     }
 
     await Future.wait([for (var i = 0; i < 6; i++) worker()]);
-    // Streaming: bandwidth-probe the latency leaders (<=4).
-    if (group.streaming && !_playing) {
+    // Streaming: bandwidth-probe the latency leaders (<=4) plus
+    // the current pick. Automatic rounds pause while playback is
+    // healthy; a manual tap or collapsed playback forces it.
+    if (group.streaming && (forceBandwidth || !_playing)) {
       final leaders = candidates.where((e) => fresh[e.tag] != null).toList()
         ..sort((a, b) => fresh[a.tag]!.compareTo(fresh[b.tag]!));
-      for (final leader in leaders.take(4)) {
-        await _probeBandwidth(planGroup, leader);
+      final targets = <ExitCandidate>[];
+      for (final e in leaders) {
+        if (e.tag == currentTag && !targets.contains(e)) targets.add(e);
+      }
+      for (final e in leaders.take(4)) {
+        if (!targets.contains(e)) targets.add(e);
+      }
+      for (final leader in targets) {
+        await _probeBandwidth(
+          planGroup,
+          leader,
+          force: forceBandwidth,
+        );
       }
     }
     final scores = [
@@ -366,7 +467,10 @@ class ServiceGroupEngine {
   }
 
   /// Refresh every planned group (sequential groups, shared budget).
-  static Future<void> refreshAll({bool afterManualTest = false}) async {
+  static Future<void> refreshAll({
+    bool afterManualTest = false,
+    bool manual = false,
+  }) async {
     if (_running) return;
     if (!await VPNService.getStarted()) return;
     final plan = VPNService.lastServicePlan;
@@ -374,12 +478,71 @@ class ServiceGroupEngine {
     _running = true;
     try {
       for (final planGroup in plan.groups) {
-        await refreshGroup(planGroup, afterManualTest: afterManualTest);
+        _setProgress('正在测 ${planGroup.group.name}…');
+        await refreshGroup(
+          planGroup,
+          afterManualTest: afterManualTest || manual,
+          forceBandwidth: manual,
+        );
       }
+      _setProgress('');
     } catch (e, stack) {
       Log.w('service-group refresh failed: $e $stack');
+      _setProgress('');
     } finally {
       _running = false;
+    }
+  }
+
+  // --- full automation (no manual tap needed) ------------------------------
+  /// Start the automatic loop: shortly after connect (first tick
+  /// ~20s in, then every 45s) streaming groups with unknown/stale
+  /// (>30min) bandwidth get measured and re-picked; sustained
+  /// playback collapse (<2Mbps twice) forces a re-measure + switch
+  /// even while playing, because playback is already broken.
+  /// Healthy playback is never disturbed (probes pause, sticky).
+  static void startAutomation() {
+    _autoTimer?.cancel();
+    _autoTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) => autoTick(),
+    );
+    Future.delayed(const Duration(seconds: 20), autoTick);
+  }
+
+  static void stopAutomation() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+  }
+
+  static Future<void> autoTick() async {
+    if (_running || !await VPNService.getStarted()) return;
+    final plan = VPNService.lastServicePlan;
+    if (plan == null) return;
+    _loadPersistedBandwidth();
+    await sampleThroughputMbps();
+    // Collapse detection: traffic flowing but far below 4K needs.
+    if (_throughputMbps > 0.05 && _throughputMbps < 2) {
+      _collapseSamples++;
+    } else {
+      _collapseSamples = 0;
+    }
+    final collapsed = _collapseSamples >= 2;
+    if (collapsed) _collapseSamples = 0;
+    for (final planGroup in plan.groups) {
+      if (!planGroup.group.streaming) continue;
+      final currentTag = await _currentPickOf(planGroup);
+      final measuredAt = bandwidthMeasuredAt(currentTag);
+      final stale =
+          measuredAt == null ||
+          DateTime.now().difference(measuredAt) >
+              const Duration(minutes: 30);
+      final unknown = _scores[currentTag]?.bandwidthEma == null;
+      if (collapsed) {
+        await refreshGroup(planGroup, forceBandwidth: true);
+      } else if ((unknown || stale) && !_playing) {
+        await refreshGroup(planGroup);
+      }
     }
   }
 
@@ -452,7 +615,10 @@ class ServiceGroupEngine {
         planGroup.group.probeUrl,
         force: true,
       );
-      if (ms == null || ms > kDegradedLatencyMs) {
+      final bwUnknown =
+          planGroup.group.streaming &&
+          _scores[currentTag]?.bandwidthEma == null;
+      if (ms == null || ms > kDegradedLatencyMs || bwUnknown) {
         await refreshGroup(planGroup);
       }
     }
@@ -461,6 +627,7 @@ class ServiceGroupEngine {
   /// Status snapshot for the home card / service page. Current exit
   /// label always names the kind (Proton vs 家宽 vs WARP...).
   static Future<List<GroupStatus>> statuses() async {
+    _loadPersistedBandwidth();
     final setting = SettingManager.getConfig();
     final plan = VPNService.lastServicePlan;
     final result = <GroupStatus>[];
@@ -502,7 +669,8 @@ class ServiceGroupEngine {
             score?.bandwidthMbps != null &&
             score!.bandwidthMbps! < kStreamingGoodMbps)
           '当前约 ${score.bandwidthMbps!.toStringAsFixed(0)}Mbps，4K 可能不稳',
-        if (group.streaming && score?.bandwidthMbps == null) '未测带宽',
+        if (group.streaming && score?.bandwidthMbps == null)
+          _bandwidthError[currentTag] ?? '带宽自动测速中…',
       ];
       result.add(
         GroupStatus(

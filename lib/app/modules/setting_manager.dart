@@ -1746,6 +1746,11 @@ class SettingConfig {
   /// WARP / home / Proton exit pool (credentials local only).
   ExitPoolConfig exitPool = ExitPoolConfig();
 
+  /// Persisted measured exit bandwidth (tag -> Mbps + epoch ms) so
+  /// a restart does not reset streaming groups to "未测带宽".
+  Map<String, double> exitBandwidthMbps = {};
+  Map<String, int> exitBandwidthAtMs = {};
+
   bool autoConnectAfterLaunch = false;
   bool autoConnectAtBoot = false; //android
   List<String> allowedSenderPackages = []; //android
@@ -1798,6 +1803,8 @@ class SettingConfig {
     'statistics': statistics,
     'service_groups': serviceGroups.map((g) => g.toJson()).toList(),
     'exit_pool': exitPool.toJson(),
+    'exit_bandwidth_mbps': exitBandwidthMbps,
+    'exit_bandwidth_at_ms': exitBandwidthAtMs,
     'auto_connect_after_launch': autoConnectAfterLaunch,
     'auto_connect_at_boot': autoConnectAtBoot,
     'allowed_sender_packages': allowedSenderPackages,
@@ -1884,6 +1891,16 @@ class SettingConfig {
       serviceGroups = defaultServiceGroups();
     }
     exitPool = ExitPoolConfig.fromJson(map["exit_pool"]);
+    final bwRaw = map["exit_bandwidth_mbps"];
+    exitBandwidthMbps = bwRaw is Map
+        ? bwRaw.map(
+            (k, v) => MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0),
+          )
+        : {};
+    final bwAtRaw = map["exit_bandwidth_at_ms"];
+    exitBandwidthAtMs = bwAtRaw is Map
+        ? bwAtRaw.map((k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0))
+        : {};
 
     autoConnectAfterLaunch = map["auto_connect_after_launch"] ?? false;
     autoConnectAtBoot = map["auto_connect_at_boot"] ?? false;
@@ -1980,6 +1997,11 @@ class SettingConfig {
     }
     latencyCheckConcurrency =
         map["latency_check_concurrency"] ?? maxLatencyCheckConcurrency();
+    // Migrate the old mobile default (6) up to the faster default;
+    // a deliberate lower user value below 6 is kept.
+    if (latencyCheckConcurrency == 6 && maxLatencyCheckConcurrency() > 6) {
+      latencyCheckConcurrency = maxLatencyCheckConcurrency();
+    }
     if (latencyCheckConcurrency < 0 ||
         latencyCheckConcurrency > maxLatencyCheckConcurrency()) {
       latencyCheckConcurrency = maxLatencyCheckConcurrency();
@@ -2042,8 +2064,14 @@ class SettingConfig {
   }
 
   static int maxLatencyCheckConcurrency() {
-    return PlatformUtils.isPC() ? 20 : 6;
+    return PlatformUtils.isPC() ? 32 : 16;
   }
+
+  /// Effective per-node delay timeout: long stored values (old
+  /// default 15s) make dead nodes block test slots; 6s is plenty
+  /// for a generate_204 HEAD through a live node.
+  static int effectiveUrlTestTimeout(int stored) =>
+      stored < 3 ? 3 : (stored > 6 ? 6 : stored);
 }
 
 class SettingManager {

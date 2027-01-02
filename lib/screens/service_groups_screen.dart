@@ -28,13 +28,24 @@ class ServiceGroupsScreen extends StatefulWidget {
 class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
   List<GroupStatus> _statuses = [];
   bool _busy = false;
+  String _progress = '';
 
   SettingConfig get _setting => SettingManager.getConfig();
 
   @override
   void initState() {
     super.initState();
+    ServiceGroupEngine.onProgress = (message) {
+      if (mounted) setState(() => _progress = message);
+      if (message.isEmpty) _loadStatuses();
+    };
     _loadStatuses();
+  }
+
+  @override
+  void dispose() {
+    ServiceGroupEngine.onProgress = null;
+    super.dispose();
   }
 
   Future<void> _loadStatuses() async {
@@ -79,7 +90,7 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
             onPressed: _busy
                 ? null
                 : () => _runBusy(() async {
-                    await ServiceGroupEngine.refreshAll();
+                    await ServiceGroupEngine.refreshAll(manual: true);
                     return null;
                   }, '已按最新测速选择出口'),
           ),
@@ -91,8 +102,23 @@ class _ServiceGroupsScreenState extends State<ServiceGroupsScreen> {
           const Text(
             '每个服务单独选出口：Copilot/Gemini 用 Proton 与家宽竞速，'
             'YouTube/PornHub/Eporner 全出口竞速、以持续带宽为准、不频繁换节点。'
-            '域名、地区、偏好建好后也能改，保存即生效。',
+            '域名、地区、偏好建好后也能改，保存即生效。'
+            '连接后会自动测带宽选最快，不用手动测；右上角按钮只是可选的立即重测。',
           ),
+          if (_progress.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(_progress)),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           for (final group in _setting.serviceGroups) _groupCard(group),
           OutlinedButton.icon(

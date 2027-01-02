@@ -1469,13 +1469,18 @@ class ServerManager {
     }
     var settings = SettingManager.getConfig();
     late ReturnResult<String> result;
-    int tryTimes = item.testLatencyAutoRemove ? 3 : 1;
+    // Two attempts: primary target, then an alternate generate_204
+    // (a single target hiccup must not paint a live node "!").
+    // Auto-remove mode keeps its third attempt.
+    int tryTimes = item.testLatencyAutoRemove ? 3 : 2;
     for (int times = 0; times < tryTimes; ++times) {
       result = await ClashApi.getDelay(
         settings.proxy.controlPort,
         tag,
-        settings.urlTestTimeout,
-        targetUrl: settings.urlTest,
+        SettingConfig.effectiveUrlTestTimeout(settings.urlTestTimeout),
+        targetUrl: times == 0
+            ? settings.urlTest
+            : 'https://cp.cloudflare.com/generate_204',
       );
       if (result.error == null) {
         if (settings.latencyCheckResoveIP) {

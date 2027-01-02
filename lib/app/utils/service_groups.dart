@@ -837,8 +837,8 @@ class ProbeBudget {
   bool _bandwidthInFlight = false;
   final Map<String, DateTime> _lastBandwidthAt = {};
 
-  static const int bandwidthCapBytes = 3 * 1024 * 1024; // 2-4MB cap
-  static const Duration bandwidthTimeout = Duration(seconds: 3);
+  static const int bandwidthCapBytes = 2 * 1024 * 1024;
+  static const Duration bandwidthTimeout = Duration(seconds: 6);
   static const Duration bandwidthRepeatGuard = Duration(minutes: 30);
 
   ProbeBudget({this.maxLatencyConcurrency = 6});
@@ -861,15 +861,29 @@ class ProbeBudget {
     String tag, {
     required bool playing,
     required DateTime now,
+    bool force = false,
   }) {
-    if (playing || _bandwidthInFlight) return false;
+    if (_bandwidthInFlight) return false;
+    // Automatic probes never steal playback bandwidth and respect
+    // the repeat guard; an explicit user tap (force) or a collapsed
+    // playback recovery overrides both. The guard timestamp is only
+    // recorded on SUCCESS (markBandwidthSuccess): previously a
+    // failed probe burned the 30min guard, so one small-page
+    // failure silently blocked every retry and the group stayed
+    // on "未测带宽" forever.
+    if (!force && playing) return false;
     final last = _lastBandwidthAt[tag];
-    if (last != null && now.difference(last) < bandwidthRepeatGuard) {
+    if (!force &&
+        last != null &&
+        now.difference(last) < bandwidthRepeatGuard) {
       return false;
     }
     _bandwidthInFlight = true;
-    _lastBandwidthAt[tag] = now;
     return true;
+  }
+
+  void markBandwidthSuccess(String tag, DateTime now) {
+    _lastBandwidthAt[tag] = now;
   }
 
   void releaseBandwidth() => _bandwidthInFlight = false;

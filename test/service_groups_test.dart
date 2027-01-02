@@ -282,6 +282,18 @@ void main() {
         isFalse,
       );
       budget.releaseBandwidth();
+      // Failure does NOT burn the repeat guard (regression: groups
+      // stuck on 未测带宽 after one failed probe).
+      expect(
+        budget.tryAcquireBandwidth(
+          'a',
+          playing: false,
+          now: now.add(const Duration(minutes: 10)),
+        ),
+        isTrue,
+      );
+      budget.releaseBandwidth();
+      budget.markBandwidthSuccess('a', now);
       expect(
         budget.tryAcquireBandwidth(
           'a',
@@ -290,6 +302,17 @@ void main() {
         ),
         isFalse,
       );
+      // Manual force bypasses guard + playing pause.
+      expect(
+        budget.tryAcquireBandwidth(
+          'a',
+          playing: true,
+          now: now.add(const Duration(minutes: 10)),
+          force: true,
+        ),
+        isTrue,
+      );
+      budget.releaseBandwidth();
       expect(
         budget.tryAcquireBandwidth(
           'a',
