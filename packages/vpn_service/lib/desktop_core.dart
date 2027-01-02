@@ -27,8 +27,13 @@ class DesktopCore {
   /// Test hook: explicit core binary path.
   static String? corePathOverride;
 
+  /// Test hook: force the platform-channel path (validation tests
+  /// mock the native channel on a Linux host) or force desktop.
+  static bool? enabledOverride;
+
   static bool get isDesktop =>
-      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+      enabledOverride ??
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   static Stream<FlutterVpnServiceState> get onStateChanged =>
       _stateController.stream;

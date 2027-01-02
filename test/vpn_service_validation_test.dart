@@ -13,6 +13,7 @@ import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
 import 'package:karing/app/utils/singbox_config_builder.dart';
 import 'package:path/path.dart' as path;
+import 'package:vpn_service/desktop_core.dart';
 import 'package:vpn_service/vpn_service.dart';
 
 ProxyConfig node(String tag, String latency) {
@@ -42,6 +43,9 @@ void main() {
   final states = <FlutterVpnServiceState>[];
 
   setUp(() async {
+    // These tests mock the native channel; on a Linux/macOS host the
+    // desktop child-process path would bypass the mock.
+    DesktopCore.enabledOverride = false;
     tempDir = await Directory.systemTemp.createTemp('vpn-service-test-');
     nativeCalls = [];
     nativeStartError = null;
@@ -91,6 +95,7 @@ void main() {
   });
 
   tearDown(() async {
+    DesktopCore.enabledOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('vpn_service'), null);
     VPNService.resetForTest();
