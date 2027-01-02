@@ -76,7 +76,7 @@ def icon(size, rounded=True):
         img.paste(Image.new("RGBA", (size, size), WHITE), (0, 0), mask)
     else:
         img.paste(Image.new("RGBA", (size, size), WHITE), (0, 0))
-    return _place(img, 0.84)
+    return _place(img, 0.63)  # user: logo too big, ~63% of canvas
 
 
 def foreground(size):
@@ -85,13 +85,13 @@ def foreground(size):
     Pair with @color/ic_launcher_background = white.
     """
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    return _place(img, 0.72)
+    return _place(img, 0.44)  # adaptive: 44% of 108dp canvas = ~66% of visible 72dp
 
 
 def mono_glyph(size, color=WHITE):
     """Monochrome silhouette of the ribbon (status bar / tile)."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    tw = int(size * 0.92)
+    tw = int(size * 0.70)
     th = int(RIBBON.height * tw / RIBBON.width)
     sil = Image.new("RGBA", RIBBON.size, color)
     sil.putalpha(RIBBON.getchannel("A"))
