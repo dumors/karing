@@ -41,6 +41,17 @@ enum ConnectionsSortType { none, downloadSpeed, uploadSpeed, download, upload }
 
 typedef SortCallback = int Function(NetConnectionStateIn, NetConnectionStateIn);
 
+/// One clash_api /connections snapshot.
+///
+/// The official sing-box snapshot is
+/// {downloadTotal, uploadTotal, connections[], memory} — the
+/// per-connection entries already match ConnectionIn below. The
+/// modified core additionally sent startTime, *Direct totals,
+/// speeds, memoryTotal, goroutines and in/out counts; those fields
+/// stay at their defaults here and must not be displayed as real
+/// readings (home cards use ConnectionsStats + local derivation
+/// instead). connectionsInCount falls back to the official
+/// connections array length.
 class Connections {
   DateTime? startTime;
   num downloadTotal = 0;
@@ -62,36 +73,51 @@ class Connections {
     if (map == null) {
       return;
     }
-    startTime = DateTime.tryParse(map["startTime"] ?? "");
-    downloadTotal = map["downloadTotal"] ?? 0;
-    uploadTotal = map["uploadTotal"] ?? 0;
-    downloadTotalDirect = map["downloadTotalDirect"] ?? 0;
-    uploadTotalDirect = map["uploadTotalDirect"] ?? 0;
-    downloadSpeed = map["downloadSpeed"] ?? 0;
-    uploadSpeed = map["uploadSpeed"] ?? 0;
-    memory = map["memory"] ?? 0;
-    memoryTotal = map["memoryTotal"] ?? 0;
-    connectionsOutCount = map["connectionsOutCount"] ?? 0;
-    connectionsInCount = map["connectionsInCount"] ?? 0;
-    goroutines = map["goroutines"] ?? 0;
-    threadCount = map["threadCount"] ?? 0;
-    if (withConnectsions) {
-      if (map["connections"] != null) {
-        for (var i in map["connections"]) {
+    startTime = DateTime.tryParse(map["startTime"]?.toString() ?? "");
+    downloadTotal = _num(map["downloadTotal"]);
+    uploadTotal = _num(map["uploadTotal"]);
+    downloadTotalDirect = _num(map["downloadTotalDirect"]);
+    uploadTotalDirect = _num(map["uploadTotalDirect"]);
+    downloadSpeed = _num(map["downloadSpeed"]);
+    uploadSpeed = _num(map["uploadSpeed"]);
+    memory = _num(map["memory"]);
+    memoryTotal = _num(map["memoryTotal"]);
+    connectionsOutCount = _num(map["connectionsOutCount"]);
+    goroutines = _num(map["goroutines"]);
+    threadCount = _num(map["threadCount"]);
+    final rawConnections = map["connections"];
+    if (withConnectsions && rawConnections is List) {
+      for (var i in rawConnections) {
+        if (i is Map) {
           ConnectionIn tr = ConnectionIn();
-          tr.fromJson(i);
+          tr.fromJson(Map<String, dynamic>.from(i));
           connectionsIn.add(tr);
         }
       }
-      if (map["connectionsOut"] != null) {
-        for (var i in map["connectionsOut"]) {
+    }
+    // Official snapshot: count is the array length (also when the
+    // list itself was not requested, the array is still present).
+    // Only a modified-core snapshot carrying an explicit count and
+    // no array uses that count.
+    if (rawConnections is List) {
+      connectionsInCount = rawConnections.length;
+    } else if (rawConnections == null && map.containsKey("connections")) {
+      connectionsInCount = 0;
+    } else {
+      connectionsInCount = _num(map["connectionsInCount"]);
+    }
+    if (withConnectsions && map["connectionsOut"] is List) {
+      for (var i in map["connectionsOut"]) {
+        if (i is Map) {
           ConnectionOut tr = ConnectionOut();
-          tr.fromJson(i);
+          tr.fromJson(Map<String, dynamic>.from(i));
           connectionsOut.add(tr);
         }
       }
     }
   }
+
+  static num _num(dynamic value) => value is num ? value : 0;
 }
 
 class TrackerMetaData {
@@ -111,18 +137,19 @@ class TrackerMetaData {
     if (map == null) {
       return;
     }
-    network = map["network"] ?? "";
-    type = map["type"] ?? "";
-    sourceIP = map["sourceIP"] ?? "";
-    destinationIP = map["destinationIP"] ?? "";
-    sourcePort = map["sourcePort"] ?? "";
-    destinationPort = map["destinationPort"] ?? "";
-    host = map["host"] ?? "";
-    dnsMode = map["dnsMode"] ?? "";
-    processPath = map["processPath"] ?? "";
-    packageName = map["packageName"] ?? "";
-    user = map["user"] ?? "";
-    protocol = map["protocol"] ?? "";
+    String str(String key) => map[key]?.toString() ?? "";
+    network = str("network");
+    type = str("type");
+    sourceIP = str("sourceIP");
+    destinationIP = str("destinationIP");
+    sourcePort = str("sourcePort");
+    destinationPort = str("destinationPort");
+    host = str("host");
+    dnsMode = str("dnsMode");
+    processPath = str("processPath");
+    packageName = str("packageName");
+    user = str("user");
+    protocol = str("protocol");
     if (Platform.isAndroid) {
       if (int.tryParse(processPath) != null) {
         processPath = "";
@@ -157,12 +184,12 @@ class ConnectionOut {
     if (map == null) {
       return;
     }
-    startTime = DateTime.tryParse(map["startTime"] ?? "");
-    network = map["network"] ?? "";
-    source = map["source"] ?? "";
-    destination = map["destination"] ?? "";
-    fqdn = map["fqdn"] ?? "";
-    outbound = map["outbound"] ?? "";
+    startTime = DateTime.tryParse(map["startTime"]?.toString() ?? "");
+    network = map["network"]?.toString() ?? "";
+    source = map["source"]?.toString() ?? "";
+    destination = map["destination"]?.toString() ?? "";
+    fqdn = map["fqdn"]?.toString() ?? "";
+    outbound = map["outbound"]?.toString() ?? "";
   }
 }
 
@@ -176,23 +203,32 @@ class ConnectionIn {
   DateTime start = DateTime.now();
   TrackerMetaData metadata = TrackerMetaData();
 
+  /// Official sing-box connection entry:
+  /// {id, metadata{network,type,sourceIP,sourcePort,destinationIP,
+  /// destinationPort,host,dnsMode,processPath}, upload, download,
+  /// start (RFC3339), chains[], rule, rulePayload}.
   void fromJson(Map<String, dynamic>? map) {
     if (map == null) {
       return;
     }
-    if (map["chains"] != null) {
-      for (var i in map["chains"]) {
-        chains.add(i);
+    final rawChains = map["chains"];
+    if (rawChains is List) {
+      for (var i in rawChains) {
+        chains.add(i.toString());
       }
     }
-
-    download = map["download"] ?? 0;
-    upload = map["upload"] ?? 0;
-    id = map["id"] ?? "";
-    rule = map["rule"] ?? "";
-    rulePayload = map["rulePayload"] ?? "";
-    start = DateTime.parse(map["start"]);
-    metadata.fromJson(map["metadata"]);
+    download = map["download"] is num ? map["download"] : 0;
+    upload = map["upload"] is num ? map["upload"] : 0;
+    id = map["id"]?.toString() ?? "";
+    rule = map["rule"]?.toString() ?? "";
+    rulePayload = map["rulePayload"]?.toString() ?? "";
+    // Missing/unparseable start: fall back to observation time
+    // rather than crashing the whole list update.
+    start = DateTime.tryParse(map["start"]?.toString() ?? "") ?? DateTime.now();
+    final rawMetadata = map["metadata"];
+    if (rawMetadata is Map) {
+      metadata.fromJson(Map<String, dynamic>.from(rawMetadata));
+    }
   }
 }
 

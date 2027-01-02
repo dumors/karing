@@ -96,6 +96,10 @@ notary_log.json
 android/key.properties
 *.jks
 *.keystore
+# Exception: the fixed DEBUG signing keystore is committed on purpose
+# so every CI build has the same signature and installs upgrade in
+# place. It is a public debug key, NOT a release key (see PLAN.md).
+!/android/easylink-debug.jks
 
 # sing-box cache_file created by local core runs
 cache.db

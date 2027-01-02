@@ -4,8 +4,10 @@ name: fork-build
 # Phone Android arm64 first; TV armv7 / Windows are later stages.
 # Builds the official sing-box libbox AAR from source
 # (tools/build-libbox.sh, sing-box v1.14.13, GPL-3.0) — never an
-# extracted binary. Without release signing secrets the APK is
-# debug-signed and the artifact name says so.
+# extracted binary. Without release signing secrets the APK uses the
+# fixed in-repo DEBUG keystore (android/easylink-debug.jks) so every
+# build shares one signature and upgrades in place; the artifact
+# name says fixed-debug-signed. That key is public, debug-only.
 
 on:
   workflow_dispatch:
@@ -100,6 +102,7 @@ jobs:
           (cd "$RUNNER_TEMP/sing-box" && go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$RUNNER_TEMP/sing-box-cli" ./cmd/sing-box)
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-core-start.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-core-start.txt"
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-delay.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-delay.txt"
+          SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-connections.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-connections.txt"
 
       - name: Restore release keystore (optional)
         shell: bash
@@ -111,7 +114,7 @@ jobs:
             echo "EASYLINK_KEYSTORE=$RUNNER_TEMP/easylink-release.jks" >> "$GITHUB_ENV"
             echo "SIGNING=release" >> "$GITHUB_ENV"
           else
-            echo "SIGNING=debug-signed" >> "$GITHUB_ENV"
+            echo "SIGNING=fixed-debug-signed" >> "$GITHUB_ENV"
           fi
 
       - name: Build phone arm64 APK

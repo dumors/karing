@@ -38,7 +38,7 @@ class AutoConfUtils {
     'ClashMeta',
     'sing-box 1.14.0',
     'v2ray',
-    'karing/1.2.29',
+    'karing/1.2.29', // panel format detection only, not our version
   ];
 
   /// Candidate UAs for [item]: user-selected compatibles first, then

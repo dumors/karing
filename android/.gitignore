@@ -6,3 +6,4 @@
 
 **/*.keystore
 **/*.jks
+!/easylink-debug.jks

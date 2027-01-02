@@ -16,6 +16,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:karing/app/runtime/return_result.dart';
+import 'package:karing/app/utils/connections_stats.dart';
 import 'package:karing/app/utils/singbox_config_builder.dart';
 import 'package:karing/app/utils/singbox_dns.dart';
 import 'package:tuple/tuple.dart';
@@ -54,8 +55,7 @@ class ClashApi {
 
   static Future<String> getSecret() async => secret;
 
-  static const String kLatencyTestUrl =
-      'https://www.gstatic.com/generate_204';
+  static const String kLatencyTestUrl = 'https://www.gstatic.com/generate_204';
 
   static String _delayTarget(String? targetUrl) {
     if (targetUrl == null || targetUrl.isEmpty) return kLatencyTestUrl;
@@ -213,6 +213,57 @@ class ClashApi {
     }
   }
 
+  /// Official clash_api GET /connections snapshot: cumulative
+  /// upload/download totals, live connection count and core memory
+  /// (the snapshot already carries memory; no separate /memory
+  /// request needed). Failure is an explicit error — callers show
+  /// "—", never a fabricated all-zero reading. The official core
+  /// reports no direct/proxy split and no speed; speed is derived
+  /// locally by TrafficSpeedTracker from consecutive totals.
+  static Future<ReturnResult<ConnectionsStats>> getConnectionsStats(
+    int controlPort, {
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final result = await _request(
+      controlPort,
+      'GET',
+      '/connections',
+      timeout: timeout,
+    );
+    if (result.error != null) return ReturnResult(error: result.error);
+    final status = result.data!.item1;
+    final body = result.data!.item2;
+    if (status != 200) {
+      return ReturnResult(
+        error: ReturnResultError(
+          'clash_api GET /connections failed: HTTP $status $body',
+        ),
+      );
+    }
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        return ReturnResult(
+          error: ReturnResultError(
+            'clash_api GET /connections: expected a JSON object, '
+            'got ${decoded.runtimeType}',
+          ),
+        );
+      }
+      return ReturnResult(data: ConnectionsStats.fromJson(decoded));
+    } catch (e) {
+      return ReturnResult(
+        error: ReturnResultError('parse /connections snapshot failed: $e'),
+      );
+    }
+  }
+
+  /// WebSocket URL for the connection list. Official clash_api
+  /// streams the same /connections snapshot over websocket upgrade
+  /// (auth via ?token=, browsers/custom clients cannot set the
+  /// Authorization header on upgrade). [noConnections] was a
+  /// modified-core parameter; the official core ignores it, so it
+  /// is accepted for call-site compatibility but not sent.
   static Future<String> getConnectionsUrl(
     int controlPort, {
     bool noConnections = false,
@@ -220,7 +271,7 @@ class ClashApi {
     final token = secret.isEmpty
         ? ''
         : '?token=${Uri.encodeQueryComponent(secret)}';
-    return 'http://127.0.0.1:$controlPort/connections$token';
+    return 'ws://127.0.0.1:$controlPort/connections$token';
   }
 
   static Future<String> getLogsUrl(int controlPort, String level) async {

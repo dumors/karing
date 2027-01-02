@@ -188,7 +188,7 @@ class DiagnosticsExport {
     final buf = StringBuffer();
     buf.writeln('=== EasyLink diagnostics ===');
     buf.writeln(
-      'version=${AppUtils.getBuildinVersion()} os=${Platform.operatingSystem} '
+      'version=${AppUtils.getDisplayVersion()} build=${AppUtils.getBuildinVersion()} os=${Platform.operatingSystem} '
       '${Platform.operatingSystemVersion} time=${DateTime.now().toIso8601String()}',
     );
     try {

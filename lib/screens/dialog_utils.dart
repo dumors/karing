@@ -69,7 +69,7 @@ class DialogUtils {
     }
     if (withVersion) {
       text =
-          "${AppUtils.getBuildinVersion()} ${Platform.operatingSystem}\n\n$text";
+          "EasyLink ${AppUtils.getDisplayVersion()} ${Platform.operatingSystem}\n\n$text";
     }
 
     // No hard truncation: the old 1024-char cut silently dropped
@@ -188,7 +188,7 @@ class DialogUtils {
     }
     if (withVersion) {
       text =
-          "${AppUtils.getBuildinVersion()} ${Platform.operatingSystem}\n\n$text";
+          "EasyLink ${AppUtils.getDisplayVersion()} ${Platform.operatingSystem}\n\n$text";
     }
     AccessibilityUtils.announce(context, text);
     final tcontext = Translations.of(context);

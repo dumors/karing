@@ -41,9 +41,9 @@ class HttpUtils {
     return result;
   }
 
-  /// This app's own user agent, e.g. `Karing/1.2.29.3212`.
+  /// This app's own user agent, e.g. `EasyLink/0.0.1`.
   static String _selfUserAgent() {
-    return '${AppUtils.getName()}/${AppUtils.getBuildinVersion()}';
+    return '${AppUtils.getName()}/${AppUtils.getDisplayVersion()}';
   }
 
   /// Label of the "append our own UA" switch in the user-agent picker.

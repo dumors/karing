@@ -32,6 +32,7 @@ import 'package:karing/app/utils/app_lifecycle_state_notify.dart';
 import 'package:karing/app/utils/app_scheme_actions.dart';
 import 'package:karing/app/utils/app_utils.dart';
 import 'package:karing/app/utils/clash_api.dart';
+import 'package:karing/app/utils/connections_stats.dart';
 import 'package:karing/app/utils/convert_utils.dart';
 import 'package:karing/app/utils/diversion_custom_utils.dart';
 import 'package:karing/app/utils/emoji_utils.dart';
@@ -230,6 +231,10 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
 
   Timer? _timerStateChecker;
   Timer? _timerConnectToCore;
+  // Speed is derived locally from consecutive official totals
+  // (clash_api reports no speed); see connections_stats.dart.
+  final TrafficSpeedTracker _trafficSpeedTracker = TrafficSpeedTracker();
+  bool _updatingConnections = false;
   Timer? _timerCurrentUrltest;
   CurrentServerForUrltest _currentServerForUrltest = CurrentServerForUrltest();
 
@@ -416,19 +421,22 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
   }
 
   void resetWidgetNotifier() {
+    // Not connected / no core data: unknown is "—", never a fake 0.
+    // Runtime 0:00:00 is the one truthful zero (core known stopped).
+    _trafficSpeedTracker.reset();
     _widgetOptions.runtimeInfo!.notifier.value = "0:00:00";
-    _widgetOptions.memoryInfo!.notifier.value = "0 B";
-    _widgetOptions.connectionsInfo!.notifier.value = "";
+    _widgetOptions.memoryInfo!.notifier.value = "—";
+    _widgetOptions.connectionsInfo!.notifier.value = "—";
     _widgetOptions.outletIpByCurrentSelectedInfo!.notifier.value = "";
 
-    _widgetOptions.trafficTotalInfo!.notifier.value = "↑ 0 B";
-    _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ 0 B";
+    _widgetOptions.trafficTotalInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ —";
 
-    _widgetOptions.trafficProxyInfo!.notifier.value = "↑ 0 B";
-    _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ 0 B";
+    _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
 
-    _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ 0 B/s";
-    _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ 0 B/s";
+    _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ —";
   }
 
   void showAgreement() async {
@@ -732,58 +740,78 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
   }
 
   Future<void> _updateConnections() async {
-    String connections = await FlutterVpnService.clashiApiConnections(false);
-    Connections con = Connections();
-    try {
-      var obj = jsonDecode(connections);
-      con.fromJson(obj, false);
-    } catch (err) {}
-    if (con.startTime != null) {
-      final startDurationNotify = DateTime.now()
-          .difference(con.startTime!)
-          .toString()
-          .split(".")[0];
+    // Runtime is timed locally by VPNService (official clash_api
+    // has no startTime) and keeps ticking even if the stats
+    // request below fails.
+    final runtime = VPNService.coreRuntime();
+    _widgetOptions.runtimeInfo!.notifier.value = runtime == null
+        ? "—"
+        : formatRuntimeDuration(runtime);
 
-      _widgetOptions.runtimeInfo!.notifier.value = startDurationNotify;
+    if (_updatingConnections) {
+      return;
     }
-    _widgetOptions.trafficTotalInfo!.notifier.value =
-        "↑ " + ProxyConfUtils.convertTrafficToStringDouble(con.uploadTotal);
+    _updatingConnections = true;
+    try {
+      final result = await ClashApi.getConnectionsStats(
+        SettingManager.getConfig().proxy.controlPort,
+      );
+      if (result.error != null || result.data == null) {
+        // Stats unavailable: show unknown, not fabricated zeros.
+        // Reset the speed baseline so the next good sample does not
+        // average across the outage.
+        _trafficSpeedTracker.reset();
+        _widgetOptions.trafficTotalInfo!.notifier.value = "↑ —";
+        _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ —";
+        _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+        _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
+        _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ —";
+        _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ —";
+        _widgetOptions.memoryInfo!.notifier.value = "—";
+        _widgetOptions.connectionsInfo!.notifier.value = "—";
+        return;
+      }
+      final stats = result.data!;
+      final speed = _trafficSpeedTracker.addSample(stats, DateTime.now());
 
-    _widgetOptions.trafficTotalInfo!.notifier2.value =
-        "↓ " + ProxyConfUtils.convertTrafficToStringDouble(con.downloadTotal);
+      _widgetOptions.trafficTotalInfo!.notifier.value =
+          "↑ " + ProxyConfUtils.convertTrafficToStringDouble(stats.uploadTotal);
+      _widgetOptions.trafficTotalInfo!.notifier2.value =
+          "↓ " +
+          ProxyConfUtils.convertTrafficToStringDouble(stats.downloadTotal);
 
-    _widgetOptions.trafficProxyInfo!.notifier.value =
-        "↑ " +
-        ProxyConfUtils.convertTrafficToStringDouble(
-          con.uploadTotal - con.uploadTotalDirect,
-        );
+      // Official sing-box reports no direct/proxy traffic split, so
+      // the proxy-traffic card is honestly unknown instead of
+      // repeating the total or showing 0.
+      _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+      _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
 
-    _widgetOptions.trafficProxyInfo!.notifier2.value =
-        "↓ " +
-        ProxyConfUtils.convertTrafficToStringDouble(
-          con.downloadTotal - con.downloadTotalDirect,
-        );
+      _widgetOptions.trafficSpeedInfo!.notifier.value =
+          speed.uploadPerSecond == null
+          ? "↑ —"
+          : "↑ " +
+                ProxyConfUtils.convertTrafficToStringDouble(
+                  speed.uploadPerSecond!,
+                ) +
+                "/s";
+      _widgetOptions.trafficSpeedInfo!.notifier2.value =
+          speed.downloadPerSecond == null
+          ? "↓ —"
+          : "↓ " +
+                ProxyConfUtils.convertTrafficToStringDouble(
+                  speed.downloadPerSecond!,
+                ) +
+                "/s";
 
-    _widgetOptions.trafficSpeedInfo!.notifier.value =
-        "↑ " +
-        ProxyConfUtils.convertTrafficToStringDouble(con.uploadSpeed) +
-        "/s";
-
-    _widgetOptions.trafficSpeedInfo!.notifier2.value =
-        "↓ " +
-        ProxyConfUtils.convertTrafficToStringDouble(con.downloadSpeed) +
-        "/s";
-
-    if (SettingManager.getConfig().dev.devMode) {
+      // No memoryTotal/goroutines/outbound-count in the official
+      // snapshot (modified-core fields); memory and live connection
+      // count are the real values, in dev mode too.
       _widgetOptions.memoryInfo!.notifier.value =
-          "${ProxyConfUtils.convertTrafficToStringDouble(con.memory)}/${ProxyConfUtils.convertTrafficToStringDouble(con.memoryTotal)}/${con.goroutines}";
-      _widgetOptions.connectionsInfo!.notifier.value =
-          "${con.connectionsInCount}/${con.connectionsOutCount}";
-    } else {
-      _widgetOptions.memoryInfo!.notifier.value =
-          ProxyConfUtils.convertTrafficToStringDouble(con.memory);
-      _widgetOptions.connectionsInfo!.notifier.value = con.connectionsInCount
+          ProxyConfUtils.convertTrafficToStringDouble(stats.memory);
+      _widgetOptions.connectionsInfo!.notifier.value = stats.connectionCount
           .toString();
+    } finally {
+      _updatingConnections = false;
     }
   }
 

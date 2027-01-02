@@ -165,6 +165,10 @@ class VpnServicePlugin :
                     "(Settings > Network > VPN > EasyLink > Always-on VPN).",
             )
             "setExcludeFromRecents" -> result.success(null)
+            // Deprecated stub, kept for channel compatibility only.
+            // Statistics are fetched in Dart via the official
+            // clash_api /connections endpoint (ClashApi
+            // .getConnectionsStats); do not reimplement HTTP here.
             "clashiApiConnections" -> result.success("")
             "getCoreLogTail" -> result.success(
                 VpnServiceImpl.getCoreLogTail(

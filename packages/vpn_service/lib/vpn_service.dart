@@ -188,8 +188,11 @@ class FlutterVpnService {
     }
   }
 
-  /// Connections JSON from the core, or an empty string when the native
-  /// side / core is not available. Callers already tolerate empty.
+  /// DEPRECATED: home statistics no longer come through the native
+  /// channel (this stub only ever returned "", which the UI parsed
+  /// as all-zero stats). Use ClashApi.getConnectionsStats against
+  /// the official clash_api /connections endpoint instead. Kept
+  /// only for method-channel compatibility; do not add callers.
   static Future<String> clashiApiConnections(bool onlyActive) async {
     try {
       return await _channel.invokeMethod<String>('clashiApiConnections', {

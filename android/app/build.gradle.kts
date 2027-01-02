@@ -52,10 +52,15 @@ android {
         versionName = flutter.versionName
     }
 
-    // EasyLink signing: stable release key from environment (CI secrets)
-    // or a local android/key.properties pointing at a keystore OUTSIDE
-    // the repo. Without either, release falls back to debug signing and
-    // the artifact must be labelled as a debug-signed test build.
+    // EasyLink signing, in priority order:
+    // 1. release key from environment (CI secrets) or a local
+    //    android/key.properties pointing at a keystore OUTSIDE the repo;
+    // 2. the fixed in-repo DEBUG keystore android/easylink-debug.jks,
+    //    so every CI build shares one signature and upgrades in place
+    //    (previously each CI run generated a random debug key and every
+    //    install required uninstalling first). That key is public and
+    //    for debug/test builds only -- never a release key.
+    // The stock per-machine debug key is no longer used for release.
     val keystoreProps = Properties()
     val keystoreFile = rootProject.file("./key.properties")
     if (keystoreFile.exists()) {
@@ -66,7 +71,18 @@ android {
     val releaseStore = signingValue("EASYLINK_KEYSTORE", "storeFile.release")
     val hasReleaseSigning = releaseStore != null && file(releaseStore).exists()
 
+    val fixedDebugStore = rootProject.file("./easylink-debug.jks")
+    val hasFixedDebugSigning = !hasReleaseSigning && fixedDebugStore.exists()
+
     signingConfigs {
+        if (hasFixedDebugSigning) {
+            create("fixedDebug") {
+                storeFile = fixedDebugStore
+                storePassword = "easylink-debug"
+                keyAlias = "easylink-debug"
+                keyPassword = "easylink-debug"
+            }
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(releaseStore!!)
@@ -80,7 +96,11 @@ android {
     buildTypes {
         named("debug") { ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64", "x86") } }
         named("profile") {
-            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                hasFixedDebugSigning -> signingConfigs.getByName("fixedDebug")
+                else -> signingConfigs.getByName("debug")
+            }
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64", "x86") }
         }
         named("release") {
@@ -90,7 +110,11 @@ android {
             // shrinkResources = true
             // proguardFiles = getDefaultProguardFile('proguard-android-optimize.txt'),
             // 'proguard-rules.pro'
-            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                hasFixedDebugSigning -> signingConfigs.getByName("fixedDebug")
+                else -> signingConfigs.getByName("debug")
+            }
             ndk {
                 abiFilters.clear()
                 abiFilters += listOf("armeabi-v7a", "arm64-v8a")

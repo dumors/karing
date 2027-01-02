@@ -11,6 +11,7 @@ import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/app_lifecycle_state_notify.dart';
 import 'package:karing/app/utils/app_scheme_actions.dart';
+import 'package:karing/app/utils/connections_stats.dart';
 import 'package:karing/app/utils/file_utils.dart';
 import 'package:karing/app/utils/http_utils.dart';
 import 'package:karing/app/utils/log.dart';
@@ -61,6 +62,11 @@ class _HomeTVOSScreenState extends LasyRenderingState<HomeTVOSScreen>
     with WidgetsBindingObserver {
   Websocket? _websocket;
   Timer? _timer;
+  // Official snapshot has no startTime/speed/direct split: runtime
+  // counts from first observation of the remote core, speed is
+  // derived from consecutive totals.
+  final TrafficSpeedTracker _trafficSpeedTracker = TrafficSpeedTracker();
+  final CoreRuntimeTracker _runtimeTracker = CoreRuntimeTracker();
   final FocusNode _focusNodeRuntimeInfo = FocusNode(
     debugLabel: "scroll.${RunTimeInfoCard.id()}",
   );
@@ -152,61 +158,74 @@ class _HomeTVOSScreenState extends LasyRenderingState<HomeTVOSScreen>
       userAgent: await HttpUtils.getUserAgent(),
       proxy: proxyPort != null ? "PROXY 127.0.0.1:$proxyPort" : null,
       onMessage: (String message) {
-        var obj = jsonDecode(message);
-        Connections con = Connections();
-        con.fromJson(obj, false);
         if (AppLifecycleStateNofity.isPaused()) {
           return;
         }
-        if (con.startTime != null) {
-          final startDurationNotify = DateTime.now()
-              .difference(con.startTime!)
-              .toString()
-              .split(".")[0];
-
-          _widgetOptions.runtimeInfo!.notifier.value = startDurationNotify;
+        final ConnectionsStats stats;
+        try {
+          final obj = jsonDecode(message);
+          if (obj is! Map<String, dynamic>) {
+            throw const FormatException('snapshot is not a JSON object');
+          }
+          stats = ConnectionsStats.fromJson(obj);
+        } catch (_) {
+          // Unparseable snapshot: unknown, not fabricated zeros.
+          _trafficSpeedTracker.reset();
+          _widgetOptions.trafficTotalInfo!.notifier.value = "↑ —";
+          _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ —";
+          _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+          _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
+          _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ —";
+          _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ —";
+          _widgetOptions.memoryInfo!.notifier.value = "—";
+          _widgetOptions.connectionsInfo!.notifier.value = "—";
+          return;
         }
-        _widgetOptions.trafficTotalInfo!.notifier.value =
-            "↑ " + ProxyConfUtils.convertTrafficToStringDouble(con.uploadTotal);
+        final now = DateTime.now();
+        _runtimeTracker.observe(
+          running: true,
+          disconnected: false,
+          startedByThisProcess: false,
+          now: now,
+        );
+        final runtime = _runtimeTracker.elapsed(now);
+        _widgetOptions.runtimeInfo!.notifier.value = runtime == null
+            ? "—"
+            : formatRuntimeDuration(runtime);
+        final speed = _trafficSpeedTracker.addSample(stats, now);
 
+        _widgetOptions.trafficTotalInfo!.notifier.value =
+            "↑ " +
+            ProxyConfUtils.convertTrafficToStringDouble(stats.uploadTotal);
         _widgetOptions.trafficTotalInfo!.notifier2.value =
             "↓ " +
-            ProxyConfUtils.convertTrafficToStringDouble(con.downloadTotal);
+            ProxyConfUtils.convertTrafficToStringDouble(stats.downloadTotal);
 
-        _widgetOptions.trafficProxyInfo!.notifier.value =
-            "↑ " +
-            ProxyConfUtils.convertTrafficToStringDouble(
-              con.uploadTotal - con.uploadTotalDirect,
-            );
-
-        _widgetOptions.trafficProxyInfo!.notifier2.value =
-            "↓ " +
-            ProxyConfUtils.convertTrafficToStringDouble(
-              con.downloadTotal - con.downloadTotalDirect,
-            );
+        // No direct/proxy split in the official snapshot.
+        _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+        _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
 
         _widgetOptions.trafficSpeedInfo!.notifier.value =
-            "↑ " +
-            ProxyConfUtils.convertTrafficToStringDouble(con.uploadSpeed) +
-            "/s";
-
+            speed.uploadPerSecond == null
+            ? "↑ —"
+            : "↑ " +
+                  ProxyConfUtils.convertTrafficToStringDouble(
+                    speed.uploadPerSecond!,
+                  ) +
+                  "/s";
         _widgetOptions.trafficSpeedInfo!.notifier2.value =
-            "↓ " +
-            ProxyConfUtils.convertTrafficToStringDouble(con.downloadSpeed) +
-            "/s";
+            speed.downloadPerSecond == null
+            ? "↓ —"
+            : "↓ " +
+                  ProxyConfUtils.convertTrafficToStringDouble(
+                    speed.downloadPerSecond!,
+                  ) +
+                  "/s";
 
-        if (SettingManager.getConfig().dev.devMode) {
-          _widgetOptions.memoryInfo!.notifier.value =
-              "${ProxyConfUtils.convertTrafficToStringDouble(con.memory)}/${con.goroutines}/${con.threadCount}";
-          _widgetOptions.connectionsInfo!.notifier.value =
-              "${con.connectionsInCount}/${con.connectionsOutCount}";
-        } else {
-          _widgetOptions.memoryInfo!.notifier.value =
-              ProxyConfUtils.convertTrafficToStringDouble(con.memory);
-          _widgetOptions.connectionsInfo!.notifier.value = con
-              .connectionsInCount
-              .toString();
-        }
+        _widgetOptions.memoryInfo!.notifier.value =
+            ProxyConfUtils.convertTrafficToStringDouble(stats.memory);
+        _widgetOptions.connectionsInfo!.notifier.value = stats.connectionCount
+            .toString();
       },
       onDone: () {
         _disconnectToService();
@@ -227,18 +246,21 @@ class _HomeTVOSScreenState extends LasyRenderingState<HomeTVOSScreen>
   }
 
   void resetWidgetNotifier() {
-    _widgetOptions.runtimeInfo!.notifier.value = "0:00:00";
-    _widgetOptions.memoryInfo!.notifier.value = "0 B";
-    _widgetOptions.connectionsInfo!.notifier.value = "";
+    // No remote-core data: unknown is "—", never a fake 0.
+    _trafficSpeedTracker.reset();
+    _runtimeTracker.reset();
+    _widgetOptions.runtimeInfo!.notifier.value = "—";
+    _widgetOptions.memoryInfo!.notifier.value = "—";
+    _widgetOptions.connectionsInfo!.notifier.value = "—";
 
-    _widgetOptions.trafficTotalInfo!.notifier.value = "↑ 0 B";
-    _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ 0 B";
+    _widgetOptions.trafficTotalInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficTotalInfo!.notifier2.value = "↓ —";
 
-    _widgetOptions.trafficProxyInfo!.notifier.value = "↑ 0 B";
-    _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ 0 B";
+    _widgetOptions.trafficProxyInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficProxyInfo!.notifier2.value = "↓ —";
 
-    _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ 0 B/s";
-    _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ 0 B/s";
+    _widgetOptions.trafficSpeedInfo!.notifier.value = "↑ —";
+    _widgetOptions.trafficSpeedInfo!.notifier2.value = "↓ —";
   }
 
   String getConnectionsUrl(bool noConnections) {

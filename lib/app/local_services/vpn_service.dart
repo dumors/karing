@@ -23,6 +23,7 @@ import 'package:karing/app/modules/server_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/clash_api.dart';
+import 'package:karing/app/utils/connections_stats.dart';
 import 'package:karing/app/utils/log.dart';
 import 'package:karing/app/utils/path_utils.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
@@ -72,6 +73,23 @@ class VPNService {
   static bool _validating = false;
   static int _generation = 0;
 
+  // Local core runtime (official clash_api reports no start time).
+  // Recorded when state first enters connected/connectedUnverified;
+  // cleared on disconnected. If the core was already running when
+  // the app (re)started, the record is an observation start only
+  // (coreRuntimeIsObservationStart), not the core's real start.
+  static final CoreRuntimeTracker _runtimeTracker = CoreRuntimeTracker();
+  static bool _coreStartedByThisProcess = false;
+
+  /// Elapsed core runtime, or null when no running core observed.
+  static Duration? coreRuntime({DateTime? now}) =>
+      _runtimeTracker.elapsed(now ?? DateTime.now());
+
+  /// True when [coreRuntime] counts from first observation of an
+  /// already-running core (app restart), not from core start.
+  static bool get coreRuntimeIsObservationStart =>
+      _runtimeTracker.isObservationStart;
+
   /// Outcome of the most recent post-connect validation, for UI /
   /// diagnostics. Null until the first start/reload validates.
   static ValidationOutcome? lastValidationOutcome;
@@ -100,6 +118,8 @@ class VPNService {
     _lastOptions = null;
     _validating = false;
     _generation++;
+    _runtimeTracker.reset();
+    _coreStartedByThisProcess = false;
     lastValidationOutcome = null;
     validationProbeOverride = null;
     validationCurrentPickOverride = null;
@@ -144,6 +164,17 @@ class VPNService {
     }
     if (_state == state) return;
     _state = state;
+    _runtimeTracker.observe(
+      running:
+          state == FlutterVpnServiceState.connected ||
+          state == FlutterVpnServiceState.connectedUnverified,
+      disconnected: state == FlutterVpnServiceState.disconnected,
+      startedByThisProcess: _coreStartedByThisProcess,
+      now: DateTime.now(),
+    );
+    if (state == FlutterVpnServiceState.disconnected) {
+      _coreStartedByThisProcess = false;
+    }
     for (final callback in List.of(onEventStateChanged)) {
       callback(state, const {});
     }
@@ -734,10 +765,8 @@ class VPNService {
       ..findProxy = (uri) => 'PROXY 127.0.0.1:$port';
     final started = DateTime.now();
     try {
-      final req = await client
-          .getUrl(Uri.parse(targetUrl))
-          .timeout(timeout);
-      req.headers.set(HttpHeaders.userAgentHeader, 'EasyLink/1.2.29');
+      final req = await client.getUrl(Uri.parse(targetUrl)).timeout(timeout);
+      req.headers.set(HttpHeaders.userAgentHeader, 'EasyLink/0.0.1');
       final resp = await req.close().timeout(timeout);
       // Drain a bounded prefix so a stalled body cannot hang us.
       var read = 0;
@@ -1018,6 +1047,7 @@ class VPNService {
         '核心启动失败，未显示已连接: ${error.message}',
       );
     }
+    _coreStartedByThisProcess = true;
     if (generation != _generation) {
       _validating = false;
       return ReturnResultError('[已取消] 连接被取消，未显示已连接');
@@ -1050,6 +1080,7 @@ class VPNService {
         '核心重载失败，已停止，未显示已连接: ${error.message}',
       );
     }
+    _coreStartedByThisProcess = true;
     if (generation != _generation) {
       _validating = false;
       return ReturnResultError('[已取消] 连接被取消，未显示已连接');

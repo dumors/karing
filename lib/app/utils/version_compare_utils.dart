@@ -1,4 +1,4 @@
-/// Dotted numeric version comparison (`1.2.29.3212` style).
+/// Dotted numeric version comparison (`0.0.1.3213` style).
 /// Non-numeric segments compare by their leading digits (missing = 0), so
 /// `1.2-beta` behaves like `1.2`.
 class VersionCompareUtils {
