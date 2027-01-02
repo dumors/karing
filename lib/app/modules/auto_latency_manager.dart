@@ -29,6 +29,7 @@ import 'dart:math';
 
 import 'package:karing/app/local_services/vpn_service.dart';
 import 'package:karing/app/modules/server_manager.dart';
+import 'package:karing/app/modules/service_group_engine.dart';
 import 'package:karing/app/modules/setting_manager.dart';
 import 'package:karing/app/utils/app_lifecycle_state_notify.dart';
 import 'package:karing/app/utils/auto_latency.dart';
@@ -127,8 +128,10 @@ class AutoLatencyManager {
   static Future<void> checkDegraded() async {
     if (AppLifecycleStateNofity.isPaused()) return;
     if (!await VPNService.getStarted()) return;
+    // Service groups have their own current picks to keep healthy,
+    // whatever the final outbound mode is.
+    await ServiceGroupEngine.refreshCurrentPicks();
     final current = VPNService.getCurrent();
-    // Auto mode: core urltest owns switching (3m/50ms tolerance).
     if (_isAutoSelection(current)) return;
     if (_isDirectOrBlock(current)) return;
     await _refreshAndMaybeSwitch(resumeRefresh: false);
@@ -156,7 +159,17 @@ class AutoLatencyManager {
     }
     if (!await VPNService.getStarted()) return;
     final current = VPNService.getCurrent();
-    if (_isAutoSelection(current) || _isDirectOrBlock(current)) return;
+    if (_isAutoSelection(current)) {
+      // Auto mode: measured results drive the selector directly
+      // (previously only a full core urltest re-probe was triggered
+      // and the list's fastest node never took effect).
+      await ServiceGroupEngine.applyAfterManualTest();
+      return;
+    }
+    if (_isDirectOrBlock(current)) {
+      await ServiceGroupEngine.refreshAll(afterManualTest: true);
+      return;
+    }
 
     int? currentDelay;
     LatencyCandidate? best;
@@ -209,6 +222,7 @@ class AutoLatencyManager {
     } else {
       Log.w('auto-latency: after-test switch failed: $error');
     }
+    await ServiceGroupEngine.refreshAll(afterManualTest: true);
   }
 
   static Future<void> _refreshAndMaybeSwitch({
@@ -300,16 +314,45 @@ class AutoLatencyManager {
       await ServerManager.saveServerConfig();
 
       if (!manual) {
-        // Auto mode: force the core urltest group to re-probe now
-        // so it re-picks on fresh data instead of stale history.
-        final recheck = await ClashApi.updateUrltestCheck(
-          settings.proxy.controlPort,
+        // Auto mode: the app layer is the brain now. Apply the
+        // freshly measured subset to the final selector (sticky /
+        // clearly-better rules), then refresh service groups from
+        // the same measurements. No 600-member core re-probe.
+        final currentTag = VPNService.getCurrentRealTag();
+        final currentDelay = measured[currentTag];
+        LatencyCandidate? best;
+        for (final candidate in candidates) {
+          if (candidate.tag == currentTag) continue;
+          final delay = measured[candidate.tag];
+          if (delay == null) continue;
+          if (best == null || delay < best.delayMs!) {
+            best = candidate.withDelay(delay);
+          }
+        }
+        final decision = decideSwitch(
+          currentDelayMs: currentDelay,
+          currentFailed:
+              measured.containsKey(currentTag) && currentDelay == null,
+          best: best,
+          manualSelection: false,
+          cooldownActive: _cooldownActive,
+          resumeRefresh: resumeRefresh,
+          locked: _locked,
         );
-        Log.d(
-          'auto-latency: urltest recheck '
-          '${recheck.error == null ? "ok" : recheck.error!.message}',
-        );
+        Log.d('auto-latency: auto decision ${decision.reason}');
+        if (decision.shouldSwitch && decision.target != null) {
+          final error = await VPNService.switchToTag(
+            decision.target!.tag,
+            why: 'resume refresh: ${decision.reason}',
+          );
+          if (error == null) {
+            _lastAutoSwitchAt = DateTime.now();
+            ServerManager.getUse().selectDefault = decision.target!.tag;
+            ServerManager.saveUse();
+          }
+        }
         await ServerManager.updateLatencyByHistory();
+        await ServiceGroupEngine.refreshAll();
         return;
       }
 

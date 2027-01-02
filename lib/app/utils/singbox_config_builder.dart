@@ -18,6 +18,8 @@
 import 'dart:convert';
 
 import 'package:karing/app/runtime/return_result.dart';
+import 'package:karing/app/utils/exit_pool.dart';
+import 'package:karing/app/utils/service_groups.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
 import 'package:karing/app/utils/singbox_dns.dart';
 import 'package:tuple/tuple.dart';
@@ -190,9 +192,18 @@ class SingboxBuilderSettings {
   String dnsProxyResolveMode = 'fakeip';
 
   String urlTestUrl = 'https://www.gstatic.com/generate_204';
-  String urlTestInterval = '3m';
+  String urlTestInterval = '10m';
   int urlTestTolerance = 50;
-  String urlTestIdleTimeout = '30m';
+  String urlTestIdleTimeout = '';
+
+  /// Candidate subset for the main urltest group (<=40). Empty =
+  /// all nodes (legacy/export path). The app layer is the selection
+  /// brain; the core group is a fallback that must be able to
+  /// finish a probe round.
+  List<String> urltestMembers = [];
+
+  /// Planned service groups (selectors + rules). Null = none.
+  ServicePlan? servicePlan;
 
   bool proxyAll = false;
   bool privateDirect = true;
@@ -249,6 +260,7 @@ class SingboxConfigBuilder {
     'urltest',
     'wireguard',
     'tailscale',
+    'openvpn-client',
   };
 
   static const Set<String> _internalRawKeys = {
@@ -277,7 +289,8 @@ class SingboxConfigBuilder {
         'url': settings.urlTestUrl,
         'interval': settings.urlTestInterval,
         'tolerance': settings.urlTestTolerance,
-        'idle_timeout': settings.urlTestIdleTimeout,
+        if (settings.urlTestIdleTimeout.isNotEmpty)
+          'idle_timeout': settings.urlTestIdleTimeout,
       };
     }
     if (type == kOutboundTypeDirect) {
@@ -294,6 +307,37 @@ class SingboxConfigBuilder {
       );
     }
     final raw = server.raw;
+    if (type == 'wireguard') {
+      // Official core wants an endpoint shape (address + peers[]);
+      // subscription shapes (Clash/flat) are converted, preserving
+      // AllowedIPs and persistent keepalive.
+      final endpoint = normalizeWireguardEndpoint(
+        raw.isNotEmpty
+            ? raw
+            : {
+                'server': server.server,
+                'server_port': server.serverport,
+              },
+        tag: server.tag,
+      );
+      if (endpoint == null) {
+        throw UnsupportedError(
+          '节点 "${server.tag}" 的 WireGuard 配置不完整（缺私钥/地址/peer 公钥），已明确报错',
+        );
+      }
+      return endpoint;
+    }
+    if (type == 'openvpn-client' || type == 'openvpn') {
+      // Official 1.14 openvpn-client endpoint. Only the endpoint
+      // shape (servers + tls) is accepted; anything else fails
+      // loudly instead of being silently dropped.
+      if (raw['servers'] is List && raw['tls'] is Map) {
+        return {...raw, 'type': 'openvpn-client', 'tag': server.tag};
+      }
+      throw UnsupportedError(
+        '节点 "${server.tag}" 的 OpenVPN 配置不是官方 openvpn-client 形状，请通过服务分流页的 Proton/家宽入口导入 .ovpn',
+      );
+    }
     final Map<String, dynamic> outbound;
     if (raw.isNotEmpty) {
       outbound = {};
@@ -334,7 +378,7 @@ class SingboxConfigBuilder {
     if (server.serverport > 0) {
       outbound['server_port'] = server.serverport;
     }
-    final needsServer = !{'wireguard', 'tailscale', 'tor'}.contains(type);
+    final needsServer = !{'wireguard', 'tailscale', 'tor', 'openvpn-client'}.contains(type);
     if (needsServer &&
         (outbound['server'] == null || outbound['server'].toString().isEmpty)) {
       return null;
@@ -633,6 +677,8 @@ class SingboxConfigBuilder {
       kOutboundTagBlock,
       for (final remark in settings.customUrltests.keys)
         '$kOutboundTagUrltest-$remark',
+      for (final group in settings.servicePlan?.groups ?? const [])
+        group.selectorTag,
     };
     void addOutbound(dynamic o) {
       if (o is Map) {
@@ -702,20 +748,60 @@ class SingboxConfigBuilder {
       'url': settings.urlTestUrl,
       'interval': settings.urlTestInterval,
       'tolerance': settings.urlTestTolerance,
-      'idle_timeout': settings.urlTestIdleTimeout,
+      if (settings.urlTestIdleTimeout.isNotEmpty)
+        'idle_timeout': settings.urlTestIdleTimeout,
     };
 
     final result = <dynamic>[];
     final selectedExpanded = expandTags(selectOutboundTags).toSet();
-    final mainMembers = selectOutboundTags.isEmpty
+    var mainMembers = selectOutboundTags.isEmpty
         ? nodeTags
         : nodeTags.where(selectedExpanded.contains).toList();
+    // Slim the core urltest group to the candidate subset the app
+    // layer picked (<=40): probing 600+ members per round never
+    // finishes, so the core picked from a partial round.
+    if (settings.urltestMembers.isNotEmpty) {
+      final subset = expandTags(settings.urltestMembers).toSet();
+      final slimmed = mainMembers.where(subset.contains).toList();
+      if (slimmed.isNotEmpty) mainMembers = slimmed;
+    }
+    // An exit dialed through urltest (home carrier) can never be a
+    // urltest member itself (dial loop).
+    mainMembers = mainMembers
+        .where((tag) => byTag[tag]?['detour'] != kOutboundTagUrltest)
+        .toList();
     result.add(
       urltestGroup(
         kOutboundTagUrltest,
-        mainMembers.isEmpty ? nodeTags : mainMembers,
+        mainMembers.isEmpty
+            ? nodeTags
+                  .where(
+                    (tag) => byTag[tag]?['detour'] != kOutboundTagUrltest,
+                  )
+                  .toList()
+            : mainMembers,
       ),
     );
+    // Service-group selectors: members filtered to emitted tags;
+    // a group left with only the urltest fallback is not emitted
+    // (its route rule is skipped the same way in route()).
+    final plan = settings.servicePlan;
+    if (plan != null) {
+      for (final group in plan.groups) {
+        final members = expandTags(group.members.map((m) => m.tag))
+            .where(byTag.containsKey)
+            .toList();
+        if (members.isEmpty) continue;
+        result.add({
+          'type': 'selector',
+          'tag': group.selectorTag,
+          'outbounds': [...members, kOutboundTagUrltest],
+          'default': members.contains(group.defaultTag)
+              ? group.defaultTag
+              : members.first,
+        });
+      }
+    }
     settings.customUrltests.forEach((remark, members) {
       final valid = expandTags(members).where(byTag.containsKey).toList();
       if (valid.isNotEmpty && remark != kOutboundTagUrltest) {
@@ -734,17 +820,15 @@ class SingboxConfigBuilder {
     // Endpoints share the tag namespace with outbounds in the core;
     // outbounds() already emits unique tags, but dedupe here too so a
     // standalone caller cannot produce a config the core rejects.
+    const endpointTypes = {'wireguard', 'tailscale', 'openvpn-client'};
     final remainingTags = <String>{
       for (final o in outbounds)
-        if (o is Map &&
-            o['type'] != 'wireguard' &&
-            o['type'] != 'tailscale' &&
-            o['tag'] != null)
+        if (o is Map && !endpointTypes.contains(o['type']) && o['tag'] != null)
           o['tag'].toString(),
     };
     final byTag = <String, Map<String, dynamic>>{};
     outbounds.removeWhere((o) {
-      if (o is Map && (o['type'] == 'wireguard' || o['type'] == 'tailscale')) {
+      if (o is Map && endpointTypes.contains(o['type'])) {
         final map = Map<String, dynamic>.from(o);
         final tag = map['tag']?.toString() ?? '';
         if (tag.isNotEmpty) {
@@ -820,9 +904,9 @@ class SingboxConfigBuilder {
       'inbound': ['mixed-direct-in'],
       'outbound': kOutboundTagDirect,
     });
-    if (settings.privateDirect && !settings.proxyAll) {
-      route.rules.add({'ip_is_private': true, 'outbound': kOutboundTagDirect});
-    }
+    // Private-direct is added after the service-group rules below:
+    // a named service domain must follow its group even when it
+    // resolves to a private/anycast address.
 
     final dirs = {
       'geosite': geositeDir.isNotEmpty ? geositeDir : settings.geositeDir,
@@ -874,6 +958,8 @@ class SingboxConfigBuilder {
       kOutboundTagBlock,
       for (final remark in settings.customUrltests.keys)
         '$kOutboundTagUrltest-$remark',
+      for (final group in settings.servicePlan?.groups ?? const [])
+        group.selectorTag,
       for (final o in allOutbounds)
         if (o is Map && o['tag'] != null) o['tag'].toString(),
     };
@@ -892,6 +978,33 @@ class SingboxConfigBuilder {
         '"${route.finalOutbound}", falling back to $kOutboundTagUrltest',
       );
       route.finalOutbound = kOutboundTagUrltest;
+    }
+
+    // Service-group rules BEFORE diversion (incl. CN direct): a
+    // service domain must never be judged direct by anycast IP.
+    // Groups whose selector was not emitted (no real exit left)
+    // are skipped so traffic falls through to the normal final.
+    final servicePlan = settings.servicePlan;
+    if (servicePlan != null) {
+      final emittedTags = <String>{
+        for (final o in allOutbounds)
+          if (o is Map && o['tag'] != null) o['tag'].toString(),
+      };
+      for (final group in servicePlan.groups) {
+        final hasRealMember = group.members.any(
+          (m) => emittedTags.contains(m.tag),
+        );
+        if (!hasRealMember) {
+          route.warnings.add(
+            'service group ${group.group.id} skipped: no member in config',
+          );
+          continue;
+        }
+        route.rules.addAll(group.rulesJson());
+      }
+    }
+    if (settings.privateDirect && !settings.proxyAll) {
+      route.rules.add({'ip_is_private': true, 'outbound': kOutboundTagDirect});
     }
 
     for (final group in diversionGroups) {

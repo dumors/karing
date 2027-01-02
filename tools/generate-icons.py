@@ -1,156 +1,119 @@
 #!/usr/bin/env python3
-"""Generate the EasyLink app icon set (no upstream Karing artwork).
+"""Generate the EasyLink app icon set from the chosen source artwork.
 
-Design: two interlocking chain links (cyan + green) with a bolt
-through the middle, on a deep-navy rounded square. Deliberately
-unlike the upstream logo so the two apps cannot be confused on the
-home screen. Drawn with PIL shapes at 4x and downscaled.
-
-Outputs: repo logo*.png, Android launcher mipmaps + adaptive-icon
-foregrounds, TV banner, status/tile icons, in-app assets, Windows
-.ico. Run from the repo root: python3 tools/generate-icons.py
+Design (user-selected 2027-01-02): wide warm-gradient infinity ribbon
+(pink -> coral -> orange -> gold, Microsoft Fluent / Copilot style)
+on a white rounded square. Source artwork lives at
+tools/easylink-logo-source.png; this script extracts the ribbon via a
+saturation mask and recomposes every icon slot so the set is
+reproducible: repo logo*.png, Android launcher mipmaps +
+adaptive-icon foregrounds, TV banner, status/tile icons, in-app
+assets, Windows .ico. Run from the repo root:
+python3 tools/generate-icons.py
 """
-import math
 import os
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-SS = 4  # supersample factor
-
-NAVY_TOP = (13, 27, 52, 255)
-NAVY_BOTTOM = (7, 13, 28, 255)
-CYAN = (34, 211, 238, 255)
-GREEN = (74, 222, 128, 255)
-BOLT = (250, 204, 21, 255)
+SOURCE = os.path.join(os.path.dirname(__file__), "easylink-logo-source.png")
 WHITE = (255, 255, 255, 255)
+INK = (30, 27, 38, 255)
 
 
-def _link(size, color, width_ratio=0.16):
-    """One chain link: thick rounded-rectangle outline, horizontal."""
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    w = int(size * 0.72)
-    h = int(size * 0.42)
-    x0, y0 = (size - w) // 2, (size - h) // 2
-    d.rounded_rectangle(
-        [x0, y0, x0 + w, y0 + h],
-        radius=h // 2,
-        outline=color,
-        width=max(2, int(size * width_ratio)),
+def ribbon():
+    """Extract the saturated ribbon from the source as RGBA, cropped."""
+    src = Image.open(SOURCE).convert("RGB")
+    w, h = src.size
+    px = src.load()
+    alpha = Image.new("L", (w, h), 0)
+    ap = alpha.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            sat = max(r, g, b) - min(r, g, b)
+            # Soft ramp: near-white background/shadow -> transparent,
+            # saturated ribbon -> opaque.
+            ap[x, y] = max(0, min(255, int((sat - 28) * 255 / 90)))
+    alpha = alpha.filter(ImageFilter.GaussianBlur(1.2))
+    out = src.convert("RGBA")
+    out.putalpha(alpha)
+    bbox = alpha.point(lambda a: 255 if a > 24 else 0).getbbox()
+    pad = 12
+    bbox = (
+        max(0, bbox[0] - pad),
+        max(0, bbox[1] - pad),
+        min(w, bbox[2] + pad),
+        min(h, bbox[3] + pad),
     )
-    return layer
+    return out.crop(bbox)
 
 
-def glyph(size, mono=None):
-    """Chain links + bolt on transparency, filling `size` px."""
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    link = int(size * 0.62)
-    cyan = mono or CYAN
-    green = mono or GREEN
-    bolt_color = mono or BOLT
-    # Upper-left link tilted -45deg, lower-right link tilted -45deg,
-    # offset along the diagonal so they interlock visually.
-    for color, dx, dy in ((cyan, -0.16, -0.16), (green, 0.16, 0.16)):
-        part = _link(link, color).rotate(45, resample=Image.BICUBIC, expand=False)
-        canvas.alpha_composite(
-            part,
-            (
-                int(size / 2 - link / 2 + dx * size),
-                int(size / 2 - link / 2 + dy * size),
-            ),
-        )
-    # Bolt through the centre.
-    d = ImageDraw.Draw(canvas)
-    cx, cy, s = size / 2, size / 2, size
-    bolt = [
-        (cx + 0.10 * s, cy - 0.30 * s),
-        (cx - 0.14 * s, cy + 0.06 * s),
-        (cx - 0.015 * s, cy + 0.06 * s),
-        (cx - 0.10 * s, cy + 0.30 * s),
-        (cx + 0.14 * s, cy - 0.06 * s),
-        (cx + 0.015 * s, cy - 0.06 * s),
-    ]
-    # Dark outline so the bolt reads over both links.
-    outline = (7, 13, 28, 255) if mono is None else (0, 0, 0, 0)
-    if mono is None:
-        d.polygon(
-            [(x + (x - cx) * 0.22, y + (y - cy) * 0.10) for x, y in bolt],
-            fill=outline,
-        )
-    d.polygon(bolt, fill=bolt_color)
+RIBBON = ribbon()
+
+
+def _place(canvas, width_ratio):
+    """Composite the ribbon centered, scaled to width_ratio of canvas."""
+    size = canvas.width
+    tw = int(size * width_ratio)
+    th = int(RIBBON.height * tw / RIBBON.width)
+    rib = RIBBON.resize((tw, th), Image.LANCZOS)
+    canvas.alpha_composite(rib, ((size - tw) // 2, (size - th) // 2))
     return canvas
 
 
 def icon(size, rounded=True):
-    """Full icon: navy gradient rounded square + glyph."""
-    big = size * SS
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    # Vertical gradient.
-    grad = Image.new("RGBA", (1, big))
-    for y in range(big):
-        t = y / max(1, big - 1)
-        grad.putpixel(
-            (0, y),
-            tuple(
-                int(NAVY_TOP[i] + (NAVY_BOTTOM[i] - NAVY_TOP[i]) * t)
-                for i in range(4)
-            ),
-        )
-    grad = grad.resize((big, big))
+    """Full icon: white (rounded) square + ribbon."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     if rounded:
-        mask = Image.new("L", (big, big), 0)
+        mask = Image.new("L", (size * 4, size * 4), 0)
         ImageDraw.Draw(mask).rounded_rectangle(
-            [0, 0, big - 1, big - 1], radius=int(big * 0.22), fill=255
+            [0, 0, size * 4 - 1, size * 4 - 1],
+            radius=int(size * 4 * 0.22),
+            fill=255,
         )
-        img.paste(grad, (0, 0), mask)
+        mask = mask.resize((size, size), Image.LANCZOS)
+        img.paste(Image.new("RGBA", (size, size), WHITE), (0, 0), mask)
     else:
-        img.paste(grad, (0, 0))
-    g = glyph(int(big * 0.78))
-    img.alpha_composite(g, ((big - g.width) // 2, (big - g.height) // 2))
-    return img.resize((size, size), Image.LANCZOS)
+        img.paste(Image.new("RGBA", (size, size), WHITE), (0, 0))
+    return _place(img, 0.84)
 
 
 def foreground(size):
-    """Adaptive-icon foreground: glyph in the safe zone, transparent."""
-    big = size * SS
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    g = glyph(int(big * 0.58))
-    img.alpha_composite(g, ((big - g.width) // 2, (big - g.height) // 2))
-    return img.resize((size, size), Image.LANCZOS)
+    """Adaptive-icon foreground: ribbon in safe zone, transparent.
+
+    Pair with @color/ic_launcher_background = white.
+    """
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    return _place(img, 0.72)
 
 
 def mono_glyph(size, color=WHITE):
-    big = size * SS
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    g = glyph(int(big * 0.86), mono=color)
-    img.alpha_composite(g, ((big - g.width) // 2, (big - g.height) // 2))
-    return img.resize((size, size), Image.LANCZOS)
+    """Monochrome silhouette of the ribbon (status bar / tile)."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    tw = int(size * 0.92)
+    th = int(RIBBON.height * tw / RIBBON.width)
+    sil = Image.new("RGBA", RIBBON.size, color)
+    sil.putalpha(RIBBON.getchannel("A"))
+    sil = sil.resize((tw, th), Image.LANCZOS)
+    img.alpha_composite(sil, ((size - tw) // 2, (size - th) // 2))
+    return img
 
 
 def tv_banner(width=320, height=180):
-    """Android TV banner: icon + EasyLink wordmark on navy."""
-    big_w, big_h = width * SS, height * SS
-    img = Image.new("RGBA", (big_w, big_h), NAVY_BOTTOM)
-    d = ImageDraw.Draw(img)
-    for y in range(big_h):
-        t = y / max(1, big_h - 1)
-        d.line(
-            [(0, y), (big_w, y)],
-            fill=tuple(
-                int(NAVY_TOP[i] + (NAVY_BOTTOM[i] - NAVY_TOP[i]) * t)
-                for i in range(4)
-            ),
-        )
-    ic = icon(int(big_h * 0.66))
-    img.alpha_composite(ic, (int(big_w * 0.06), (big_h - ic.height) // 2))
+    """Android TV banner: icon + EasyLink wordmark on white."""
+    ss = 4
+    img = Image.new("RGBA", (width * ss, height * ss), WHITE)
+    ic = icon(int(height * ss * 0.72))
+    img.alpha_composite(ic, (int(width * ss * 0.05), (height * ss - ic.height) // 2))
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    font = ImageFont.truetype(font_path, int(big_h * 0.20))
+    font = ImageFont.truetype(font_path, int(height * ss * 0.20))
+    d = ImageDraw.Draw(img)
     d.text(
-        (int(big_w * 0.04) + ic.width + int(big_w * 0.04), big_h // 2),
+        (int(width * ss * 0.05) + ic.width + int(width * ss * 0.04), height * ss // 2),
         "EasyLink",
         font=font,
-        fill=WHITE,
+        fill=INK,
         anchor="lm",
     )
     return img.resize((width, height), Image.LANCZOS)
@@ -171,7 +134,6 @@ def main():
     grey = master.convert("LA").convert("RGBA")
     save(grey, "logo-round_grey.png")
 
-    # Android legacy launcher mipmaps.
     for density, size in (
         ("mdpi", 48),
         ("hdpi", 72),
@@ -179,13 +141,7 @@ def main():
         ("xxhdpi", 144),
         ("xxxhdpi", 192),
     ):
-        save(
-            icon(size),
-            "android/app/src/main/res",
-            f"mipmap-{density}",
-            "ic_launcher.png",
-        )
-        # Adaptive foreground at 108dp for the same density.
+        save(icon(size), "android/app/src/main/res", f"mipmap-{density}", "ic_launcher.png")
         save(
             foreground(int(size * 108 / 48)),
             "android/app/src/main/res",
@@ -193,28 +149,23 @@ def main():
             "ic_launcher_foreground.png",
         )
 
-    # TV banner (320x180) + plain navy background for its adaptive xml.
     save(tv_banner(), "android/app/src/main/res/drawable/ic_tv_banner.png")
     save(
-        Image.new("RGBA", (320, 180), NAVY_BOTTOM),
+        Image.new("RGBA", (320, 180), WHITE),
         "android/app/src/main/res/drawable/ic_tv_banner_background.png",
     )
 
-    # Status-bar / tile monochrome glyphs.
     save(mono_glyph(72), "android/app/src/main/res/drawable/ic_statusbar.png")
     save(mono_glyph(96), "android/app/src/main/res/drawable/ic_tile_backup.png")
 
-    # In-app assets (about page, tray).
     save(icon(128), "assets/images/app_icon_128.png")
     save(icon(256), "assets/images/app_icon_256.png")
     save(icon(64), "assets/images/tray.png")
     save(icon(64).convert("LA").convert("RGBA"), "assets/images/grey_tray.png")
 
-    # Windows .ico (multi-size) for runner + tray.
     ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
-    ico = icon(256)
     ico_path = os.path.join(ROOT, "windows/runner/resources/app_icon.ico")
-    ico.save(ico_path, format="ICO", sizes=ico_sizes)
+    icon(256).save(ico_path, format="ICO", sizes=ico_sizes)
     print("wrote windows/runner/resources/app_icon.ico", ico_sizes)
     tray_ico = os.path.join(ROOT, "assets/images/tray.ico")
     icon(64).save(tray_ico, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])

@@ -36,7 +36,7 @@ enum SingboxOutboundType {
   naive(name: 'naive', supported: false),
   snell(name: 'snell', supported: false),
   tailscale(name: 'tailscale', supported: true),
-  openvpn(name: 'openvpn-client', supported: false),
+  openvpn(name: 'openvpn-client', supported: true),
   mieru(name: 'mieru', supported: false),
   sudoku(name: 'sudoku', supported: false),
   trusttunnel(name: 'trusttunnel', supported: false),

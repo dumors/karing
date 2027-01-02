@@ -99,11 +99,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/ci-logs"
-          (cd "$RUNNER_TEMP/sing-box" && go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$RUNNER_TEMP/sing-box-cli" ./cmd/sing-box)
+          (cd "$RUNNER_TEMP/sing-box" && go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn -o "$RUNNER_TEMP/sing-box-cli" ./cmd/sing-box)
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-core-start.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-core-start.txt"
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-delay.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-delay.txt"
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-connections.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-connections.txt"
           bash tools/verify-selector.sh "$RUNNER_TEMP/sing-box-cli" 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-selector.txt"
+          FLUTTER_BIN=flutter bash tools/verify-service-groups.sh "$RUNNER_TEMP/sing-box-cli" 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-service-groups.txt"
 
       - name: Restore release keystore (optional)
         shell: bash
@@ -236,20 +237,42 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-logs-win" bind/windows/core
           git clone --depth 1 --branch "$SING_BOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
           cd "$RUNNER_TEMP/sing-box"
-          GOOS=windows GOARCH=amd64 go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api -o "$GITHUB_WORKSPACE/bind/windows/core/sing-box.exe" ./cmd/sing-box 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/core-build.txt"
+          GOOS=windows GOARCH=amd64 go build -tags with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn -o "$GITHUB_WORKSPACE/bind/windows/core/sing-box.exe" ./cmd/sing-box 2>&1 | tee "$RUNNER_TEMP/ci-logs-win/core-build.txt"
           ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
 
       # TUN on Windows needs wintun.dll next to sing-box.exe. Best
       # effort: system-proxy mode (the default) works without it, so
       # a wintun download failure must not sink the whole package.
       - name: Fetch wintun.dll for TUN mode (best effort)
-        shell: bash
+        shell: pwsh
         continue-on-error: true
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wintun.zip" https://www.wintun.net/builds/wintun-0.14.1.zip
-          cd "$RUNNER_TEMP" && unzip -o -q wintun.zip "wintun/bin/amd64/wintun.dll"
-          cp "$RUNNER_TEMP/wintun/bin/amd64/wintun.dll" "$GITHUB_WORKSPACE/bind/windows/core/wintun.dll"
-          ls -lh "$GITHUB_WORKSPACE/bind/windows/core/"
+          # Previous bash/curl/unzip attempt silently produced no dll
+          # (run 24 zip had none). Use PowerShell-native download +
+          # Expand-Archive with retries, then verify the dll landed.
+          $zip = Join-Path $env:RUNNER_TEMP 'wintun.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'wintun-extract'
+          $ok = $false
+          foreach ($attempt in 1..3) {
+            try {
+              Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $zip -UseBasicParsing
+              if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+              Expand-Archive -Path $zip -DestinationPath $dest -Force
+              $dll = Join-Path $dest 'wintun\bin\amd64\wintun.dll'
+              if (-not (Test-Path $dll)) { throw "wintun.dll not in archive" }
+              Copy-Item $dll (Join-Path $env:GITHUB_WORKSPACE 'bind\windows\core\wintun.dll') -Force
+              $ok = $true
+              break
+            } catch {
+              Write-Host "wintun attempt $attempt failed: $_"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE 'bind\windows\core')
+          if (-not $ok) {
+            Write-Host "::warning::wintun.dll download failed after 3 attempts; TUN mode will be unavailable in this package, system proxy unaffected"
+            exit 1
+          }
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2

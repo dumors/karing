@@ -27,6 +27,7 @@ import 'package:karing/app/utils/connections_stats.dart';
 import 'package:karing/app/utils/log.dart';
 import 'package:karing/app/utils/path_utils.dart';
 import 'package:karing/app/utils/proxy_conf_utils.dart';
+import 'package:karing/app/utils/service_groups.dart';
 import 'package:karing/app/utils/rule_set_files.dart';
 import 'package:karing/app/utils/singbox_config_builder.dart';
 import 'package:tuple/tuple.dart';
@@ -100,6 +101,10 @@ class VPNService {
 
   static String get selectorDefaultTag => _selectorDefaultTag;
 
+  /// Last planned service groups + exit pool (UI status / engine).
+  static ServicePlan? lastServicePlan;
+  static List<ExitCandidate> lastExits = [];
+
   // Test hooks (unit tests mock ClashApi / native channel through
   // these instead of a live core). Production code leaves them null.
   static RealSiteProbe? validationProbeOverride;
@@ -133,6 +138,8 @@ class VPNService {
     validationOptionsOverride = null;
     selectorSwitchOverride = null;
     ruleSetBaseDirOverride = null;
+    lastServicePlan = null;
+    lastExits = [];
     onEventStateChanged.clear();
   }
 
@@ -548,6 +555,18 @@ class VPNService {
     s.urlTestUrl = setting.urlTest.isEmpty
         ? 'https://www.gstatic.com/generate_204'
         : setting.urlTest;
+    // autoSelect settings really reach the core group now (they
+    // never did): interval clamped to a probe round that can
+    // finish, tolerance from the setting (0 = default 50ms).
+    final intervalSec = setting.autoSelect.interval.inSeconds;
+    final clampedInterval = intervalSec < 60
+        ? 60
+        : (intervalSec > 600 ? 600 : intervalSec);
+    s.urlTestInterval = '${clampedInterval}s';
+    s.urlTestTolerance = setting.autoSelect.tolerance.inMilliseconds > 0
+        ? setting.autoSelect.tolerance.inMilliseconds
+        : 50;
+    s.urlTestIdleTimeout = '';
     s.proxyAll = setting.proxyAll;
     s.privateDirect = setting.privateDirect;
     s.finalOutboundTag = finalTag;
@@ -599,7 +618,50 @@ class VPNService {
         }
       }
     }
-    options.allOutboundsTags = nodeTags;
+    // Exit pool: subscription nodes + WARP/home/Proton endpoints.
+    final setting = SettingManager.getConfig();
+    final exits = <ExitCandidate>[];
+    for (final item in ServerManager.getConfig().items) {
+      if (!item.enable) continue;
+      for (final server in item.servers) {
+        if (!nodeTags.contains(server.tag)) continue;
+        exits.add(
+          ExitCandidate(
+            tag: server.tag,
+            kind: ExitKind.subscription,
+            label: server.tag,
+            region: server.outletregion.isNotEmpty
+                ? server.outletregion.toUpperCase()
+                : detectRegionFromName(server.tag),
+            regionVerified: server.outletregion.isNotEmpty,
+            latencyMs:
+                int.tryParse(server.latency) ?? server.latencyHistoryMs,
+          ),
+        );
+      }
+    }
+    final specialTags = <String>{};
+    for (final exit in setting.exitPool.enabledExits()) {
+      allOutbounds.add(exit.endpoint);
+      specialTags.add(exit.candidate.tag);
+      exits.add(exit.candidate);
+    }
+    options.allOutboundsTags = {...nodeTags, ...specialTags};
+    ServicePlan? servicePlan;
+    try {
+      servicePlan = planServiceGroups(setting.serviceGroups, exits);
+      options.warnings.addAll(servicePlan.warnings);
+      for (final entry in servicePlan.skipped.entries) {
+        options.warnings.add('服务组 ${entry.key}: ${entry.value}');
+      }
+    } catch (e) {
+      // Planning must never stop the core from starting: fall back
+      // to the plain final outbound and say so.
+      options.warnings.add('服务组规划失败，已回退普通自动选择: $e');
+      servicePlan = null;
+    }
+    lastServicePlan = servicePlan;
+    lastExits = exits;
 
     // Custom urltest groups.
     final customUrltests = <String, List<String>>{};
@@ -644,6 +706,11 @@ class VPNService {
         : (ClashApi.secret.isNotEmpty ? ClashApi.secret : _generateSecret());
     ClashApi.secret = effectiveSecret;
     _applySettings(type, host, effectiveSecret, finalTag, customUrltests);
+    SingboxConfigBuilder.settings.servicePlan = servicePlan;
+    SingboxConfigBuilder.settings.urltestMembers = pickUrltestMembers(
+      exits,
+      currentTag: current.tag,
+    );
 
     final config = SingboxConfig();
     config.log = {
@@ -664,7 +731,7 @@ class VPNService {
     }
     final outbounds = SingboxConfigBuilder.outbounds(
       current.tag,
-      nodeTags,
+      {...nodeTags, ...specialTags},
       {},
       selectOutbound,
       allOutbounds,
@@ -768,7 +835,10 @@ class VPNService {
           if (o is Map && o['tag'] != null) o['tag'].toString(),
         for (final o in config.endpoints)
           if (o is Map && o['tag'] != null) o['tag'].toString(),
-      }..remove(kOutboundTagSelector);
+      }
+        ..remove(kOutboundTagSelector)
+        // Service selectors are route-rule targets, not final picks.
+        ..removeWhere((tag) => tag.startsWith('svc-'));
       if (memberTags.contains(routeFinal)) {
         config.outbounds.insert(0, {
           'type': 'selector',
@@ -793,7 +863,7 @@ class VPNService {
     // Remember what start/reload must validate: the effective final
     // outbound (a "final" diversion group can override the selection)
     // and the candidate node tags present in this config.
-    _nodeTags = nodeTags;
+    _nodeTags = {...nodeTags, ...specialTags};
     // Effective final BEFORE selector wrapping (validation logic
     // reasons about urltest/manual/direct, not the selector).
     _effectiveFinalTag = _selectorDefaultTag;
@@ -962,14 +1032,22 @@ class VPNService {
   /// restart: measured latencies and live connections survive.
   /// Returns null on success or an error detail; every attempt is
   /// recorded in [selectorSwitchLog] for diagnostics.
-  static Future<String?> switchToTag(String tag, {String why = ''}) async {
+  static Future<String?> switchToTag(String tag, {String why = ''}) =>
+      switchSelector(kOutboundTagSelector, tag, why: why);
+
+  /// Switch any selector (final or svc-<id>) via clash_api PUT.
+  static Future<String?> switchSelector(
+    String selectorTag,
+    String tag, {
+    String why = '',
+  }) async {
     final controlPort = SettingManager.getConfig().proxy.controlPort;
     final error = selectorSwitchOverride != null
         ? await selectorSwitchOverride!(tag)
-        : await ClashApi.selectProxy(controlPort, kOutboundTagSelector, tag);
+        : await ClashApi.selectProxy(controlPort, selectorTag, tag);
     final entry =
         '${DateTime.now().toIso8601String()} selector '
-        '$kOutboundTagSelector -> $tag'
+        '$selectorTag -> $tag'
         '${why.isEmpty ? '' : ' ($why)'}: '
         '${error == null ? 'ok' : 'FAILED $error'}';
     selectorSwitchLog.add(entry);
@@ -977,7 +1055,7 @@ class VPNService {
       selectorSwitchLog.removeRange(0, selectorSwitchLog.length - 50);
     }
     Log.i(entry);
-    if (error == null) {
+    if (error == null && selectorTag == kOutboundTagSelector) {
       _currentServerForUrltest.now = tag;
     }
     return error;

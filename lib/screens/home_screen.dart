@@ -23,6 +23,7 @@ import 'package:karing/app/modules/board_provider_manager.dart';
 import 'package:karing/app/modules/board_provider_notice_manager.dart';
 import 'package:karing/app/modules/notice_manager.dart';
 import 'package:karing/app/modules/proxy_cluster.dart';
+import 'package:karing/app/modules/service_group_engine.dart';
 import 'package:karing/app/modules/remote_config_manager.dart';
 import 'package:karing/app/modules/server_manager.dart';
 import 'package:karing/app/modules/setting_manager.dart';
@@ -67,6 +68,7 @@ import 'package:karing/screens/language_settings_screen.dart';
 import 'package:karing/screens/local_image_provider.dart';
 import 'package:karing/screens/my_profiles_screen.dart';
 import 'package:karing/screens/net_check_screen.dart';
+import 'package:karing/screens/service_groups_screen.dart';
 import 'package:karing/screens/net_connections_screen.dart';
 import 'package:karing/screens/novice_screen.dart';
 import 'package:karing/screens/perapp_android_screen.dart';
@@ -1111,6 +1113,12 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
       if (mounted) setState(() {});
       return null;
     });
+    ServiceGroupEngine.onNotice = (message) {
+      if (mounted) _showNotifyContent(message);
+    };
+    ServiceGroupEngine.onReloadNeeded = (reason) async {
+      await setServerAndReload(reason);
+    };
     AutoLatencyManager.start();
     // Reopen case: lifecycle resume may have fired before this
     // registration, so check staleness once explicitly.
@@ -1470,9 +1478,8 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
         if (SettingManager.getConfig()
             .autoSelect
             .updateCurrentServerAfterManualUrltest) {
-          await ClashApi.updateUrltestCheck(
-            SettingManager.getConfig().proxy.controlPort,
-          );
+          // Measured results are applied by ServiceGroupEngine
+          // (selector PUT); no full core urltest re-probe here.
           ReturnResult<CurrentServerForUrltest> result =
               await ClashApi.getCurrentServerForUrltest(
                 ServerManager.getUrltestTagForCustom(_currentServer.tag),
@@ -2579,6 +2586,103 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     super.dispose();
   }
 
+  bool _serviceCardExpanded = false;
+  List<GroupStatus> _serviceStatuses = [];
+
+  Future<void> _refreshServiceStatuses() async {
+    final statuses = await ServiceGroupEngine.statuses();
+    if (mounted) {
+      setState(() => _serviceStatuses = statuses);
+    }
+  }
+
+  /// Folded service-status card: one line when all groups are fine,
+  /// expandable to per-group actual exit (Proton vs home vs WARP
+  /// vs subscription) with latency/bandwidth. Tap opens the
+  /// service-group page.
+  Widget _buildServiceStatusCard() {
+    final abnormal = _serviceStatuses.where((s) => !s.ok || s.warn).length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Card(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              dense: true,
+              leading: Icon(
+                Icons.alt_route,
+                color: abnormal == 0 ? Colors.green : Colors.amber,
+              ),
+              title: Text(
+                abnormal == 0
+                    ? '服务分流正常（Copilot/Gemini/YouTube…）'
+                    : '服务分流：$abnormal 组需注意',
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: Icon(
+                      _serviceCardExpanded
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                    ),
+                    onPressed: () async {
+                      setState(
+                        () => _serviceCardExpanded = !_serviceCardExpanded,
+                      );
+                      await _refreshServiceStatuses();
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.tune),
+                    tooltip: '服务分流设置',
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          settings: ServiceGroupsScreen.routeSettings(),
+                          builder: (context) => const ServiceGroupsScreen(),
+                        ),
+                      );
+                      await checkAndReload('service-groups');
+                      await _refreshServiceStatuses();
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
+              ),
+            ),
+            if (_serviceCardExpanded)
+              for (final status in _serviceStatuses)
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    Icons.circle,
+                    size: 12,
+                    color: status.ok
+                        ? (status.warn ? Colors.amber : Colors.green)
+                        : Colors.red,
+                  ),
+                  title: Text(
+                    '${status.group.name} → ${status.currentLabel}',
+                  ),
+                  subtitle: Text(
+                    [
+                      if (status.latencyMs != null) '${status.latencyMs}ms',
+                      if (status.bandwidthMbps != null)
+                        '约${status.bandwidthMbps!.toStringAsFixed(0)}Mbps',
+                      if (status.note.isNotEmpty) status.note,
+                    ].join(' · '),
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -2784,7 +2888,9 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
                     ],
                   ),
                 ),
-                SizedBox(height: 20),
+                SizedBox(height: 8),
+                if (!_edit) _buildServiceStatusCard(),
+                SizedBox(height: 8),
                 Expanded(
                   child: Stack(
                     children: [

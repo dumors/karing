@@ -43,6 +43,7 @@ import 'package:karing/screens/my_profiles_screen.dart';
 import 'package:karing/screens/packageid_multi_select_android_screen.dart';
 import 'package:karing/screens/qrcode_screen.dart';
 import 'package:karing/screens/richtext_viewer.screen.dart';
+import 'package:karing/screens/service_groups_screen.dart';
 import 'package:karing/screens/speedtest_settings_screen.dart';
 import 'package:karing/screens/text_to_qrcode_screen.dart';
 import 'package:karing/screens/theme_config.dart';
@@ -731,6 +732,21 @@ class _SettingScreenState extends LasyRenderingState<SettingsScreen> {
               name: tcontext.meta.diversion,
               onPush: () async {
                 await onTapDiversion();
+              },
+            ),
+          ),
+          GroupItemOptions(
+            pushOptions: GroupItemPushOptions(
+              name: "服务分流（Copilot/Gemini/YouTube 出口）",
+              onPush: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    settings: ServiceGroupsScreen.routeSettings(),
+                    builder: (context) => const ServiceGroupsScreen(),
+                  ),
+                );
+                setState(() {});
               },
             ),
           ),

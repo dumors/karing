@@ -12,6 +12,8 @@ import 'package:karing/app/utils/accessibility_utils.dart';
 import 'package:karing/app/utils/app_utils.dart';
 import 'package:karing/app/utils/cloudflare_warp_api.dart';
 import 'package:karing/app/utils/convert_utils.dart';
+import 'package:karing/app/utils/exit_pool.dart';
+import 'package:karing/app/utils/service_groups.dart';
 import 'package:karing/app/utils/file_utils.dart';
 import 'package:karing/app/utils/log.dart';
 import 'package:karing/app/utils/network_utils.dart';
@@ -1735,6 +1737,15 @@ class SettingConfig {
   SettingConfigItemAutobackup autoBackup = SettingConfigItemAutobackup();
   SettingConfigItemStatistics statistics = SettingConfigItemStatistics();
 
+  /// Service groups (Copilot/Gemini/YouTube/...). Null until first
+  /// load: a settings file without the field gets the defaults
+  /// injected once; afterwards the stored list (even empty, after
+  /// the user deleted every group) is authoritative.
+  List<ServiceGroup> serviceGroups = defaultServiceGroups();
+
+  /// WARP / home / Proton exit pool (credentials local only).
+  ExitPoolConfig exitPool = ExitPoolConfig();
+
   bool autoConnectAfterLaunch = false;
   bool autoConnectAtBoot = false; //android
   List<String> allowedSenderPackages = []; //android
@@ -1785,6 +1796,8 @@ class SettingConfig {
     'webdav': webdav,
     'auto_backup': autoBackup,
     'statistics': statistics,
+    'service_groups': serviceGroups.map((g) => g.toJson()).toList(),
+    'exit_pool': exitPool.toJson(),
     'auto_connect_after_launch': autoConnectAfterLaunch,
     'auto_connect_at_boot': autoConnectAtBoot,
     'allowed_sender_packages': allowedSenderPackages,
@@ -1860,6 +1873,17 @@ class SettingConfig {
     webdav = SettingConfigItemWebDev.fromJsonStatic(map["webdav"]);
     autoBackup = SettingConfigItemAutobackup.fromJsonStatic(map["auto_backup"]);
     statistics = SettingConfigItemStatistics.fromJsonStatic(map["statistics"]);
+    if (map.containsKey("service_groups")) {
+      final raw = map["service_groups"];
+      serviceGroups = raw is List
+          ? raw.map(ServiceGroup.fromJson).whereType<ServiceGroup>().toList()
+          : <ServiceGroup>[];
+    } else {
+      // First upgrade: inject defaults once. Deleted builtins never
+      // resurrect because the field exists from then on.
+      serviceGroups = defaultServiceGroups();
+    }
+    exitPool = ExitPoolConfig.fromJson(map["exit_pool"]);
 
     autoConnectAfterLaunch = map["auto_connect_after_launch"] ?? false;
     autoConnectAtBoot = map["auto_connect_at_boot"] ?? false;
@@ -1988,11 +2012,15 @@ class SettingConfig {
     removeNotMap(map);
     final webdav_ = webdav;
     final warp_ = warp;
+    final serviceGroups_ = serviceGroups;
+    final exitPool_ = exitPool;
     map["language_tag"] = languageTag;
     map["region_code"] = regionCode;
     fromJson(map);
     webdav = webdav_;
     warp = warp_;
+    serviceGroups = serviceGroups_;
+    exitPool = exitPool_;
   }
 
   country.Country currentCountry() {

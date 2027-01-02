@@ -12,6 +12,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:karing/app/local_services/vpn_service.dart';
+import 'package:karing/app/modules/service_group_engine.dart';
+import 'package:karing/app/modules/setting_manager.dart';
+import 'package:karing/app/utils/service_groups.dart';
 import 'package:karing/app/utils/app_utils.dart';
 import 'package:karing/app/utils/path_utils.dart';
 import 'package:vpn_service/vpn_service.dart';
@@ -23,7 +26,7 @@ class DiagnosticsExport {
   static final RegExp _longToken = RegExp(r'[A-Za-z0-9_\-]{32,}');
   static final RegExp _urlQuery = RegExp(r'(https?://[^\s?]+)\?[^\s]*');
   static final RegExp _kvSecret = RegExp(
-    r'(password|passwd|secret|token|uuid|private_key|pre_shared_key|authorization|cookie)(\s*[:=]\s*)\S+',
+    r'(password|passwd|secret|token|uuid|private_key|pre_shared_key|authorization|cookie|client_key|certificate)(\s*[:=]\s*)\S+',
     caseSensitive: false,
   );
 
@@ -112,6 +115,21 @@ class DiagnosticsExport {
       'detour=$detourCount distinct_servers=${servers.length} '
       'ports: ${counts(ports)}',
     );
+    final endpoints = (config['endpoints'] as List?) ?? const [];
+    if (endpoints.isNotEmpty) {
+      final epTypes = <String, int>{};
+      for (final entry in endpoints) {
+        if (entry is Map) {
+          final t = entry['type']?.toString() ?? '?';
+          epTypes[t] = (epTypes[t] ?? 0) + 1;
+        }
+      }
+      // Tags/kinds only: endpoint credentials never leave the device.
+      lines.add(
+        'endpoints total=${endpoints.length} types: ${counts(epTypes)} '
+        'tags: ${endpoints.whereType<Map>().map((e) => e['tag']).join(' ')}',
+      );
+    }
     final route = config['route'];
     if (route is Map) {
       final rules = (route['rules'] as List?) ?? const [];
@@ -212,6 +230,29 @@ class DiagnosticsExport {
       for (final entry in VPNService.selectorSwitchLog) {
         buf.writeln(redact(entry));
       }
+    }
+    try {
+      final setting = SettingManager.getConfig();
+      final pool = setting.exitPool;
+      buf.writeln('--- service groups / exit pool (no credentials) ---');
+      buf.writeln(
+        'exit_pool home_enabled=${pool.homeEnabled} home_slots=${pool.homeSlots.length} '
+        'warp_free=${pool.warpFree != null}/${pool.warpFreeEnabled} '
+        'warp_team=${pool.warpTeam != null}/${pool.warpTeamEnabled} '
+        'proton=${pool.protonExits.map((p) => '${p.label}:${p.enabled}').join(',')}',
+      );
+      for (final status in await ServiceGroupEngine.statuses()) {
+        buf.writeln(
+          'group ${status.group.id} enabled=${status.group.enabled} '
+          'streaming=${status.group.streaming} region=${status.group.region} '
+          'current=${status.currentLabel} kind=${status.currentKind?.key} '
+          'latency=${status.latencyMs} bw=${status.bandwidthMbps} '
+          'note=${status.note} '
+          'last_switch=${ServiceGroupEngine.lastSwitchReason(status.group.id) ?? ''}',
+        );
+      }
+    } catch (e) {
+      buf.writeln('service groups summary failed: $e');
     }
     buf.writeln('--- generated config summary (whitelist) ---');
     try {

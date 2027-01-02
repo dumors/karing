@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- EasyLink adaptive icon: navy background + chain/bolt foreground
+<!-- EasyLink adaptive icon: white background + warm infinity ribbon foreground
      (tools/generate-icons.py). Distinct from the upstream logo. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background"/>
