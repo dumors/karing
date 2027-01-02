@@ -788,11 +788,9 @@ class ServiceGroupEngine {
   static Future<void> verifyHomeSlots({bool force = false}) async {
     if (!await VPNService.getStarted()) return;
     final last = _lastHomeVerifyAt;
-    final anyUnknown = setting0.exitPool.homeSlots.any(
-      (s) => s.latencyMs == null,
-    );
+    // Hard 5-minute floor: probe traffic must not compete with
+    // playback; unknown slots wait for the next window.
     if (!force &&
-        !anyUnknown &&
         last != null &&
         DateTime.now().difference(last) < const Duration(minutes: 5)) {
       return;
