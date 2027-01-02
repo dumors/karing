@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   FLUTTER_VERSION: '3.50.3'
@@ -368,3 +368,37 @@ jobs:
           name: easylink-ci-logs-windows-${{ github.run_number }}
           path: ${{ runner.temp }}/ci-logs-win
           if-no-files-found: ignore
+
+  publish-release:
+    name: Publish packages to GitHub Release
+    needs: [android-arm64, android-armv7-tv, windows-amd64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+      - name: Collect three packages and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p dist
+          find artifacts -name '*.apk' -exec cp {} dist/ \;
+          find artifacts -name 'easylink-windows-amd64-v0.0.1.zip' -exec cp {} dist/ \;
+          ls -lh dist
+          # Verify Windows zip entries use forward slashes (Explorer-safe)
+          python3 - <<'PY'
+          import glob, zipfile
+          zips = glob.glob('dist/easylink-windows*.zip')
+          assert zips, 'windows zip missing'
+          z = zipfile.ZipFile(zips[0])
+          assert z.testzip() is None
+          bad = [n for n in z.namelist() if '\\' in n]
+          assert not bad, bad[:5]
+          print('windows zip forward-slash verified:', len(z.namelist()))
+          PY
+          TAG="easylink-build-${{ github.run_number }}"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "EasyLink build ${{ github.run_number }}" \
+            --notes "EasyLink v0.0.1 three-platform packages (phone arm64 / TV armv7 leanback / Windows amd64)." \
+            --prerelease || gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
