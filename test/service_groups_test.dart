@@ -152,7 +152,7 @@ void main() {
             tag: 'better',
             kind: ExitKind.subscription,
             latencyMs: 150,
-            bandwidthMbps: 80,
+            bandwidthMbps: 45, // <1.8x current: sticky wins
           ),
         ],
       );
@@ -400,6 +400,65 @@ void main() {
       );
       expect(good.ok, isTrue);
       expect(good.warn, isFalse);
+    });
+
+    test('slow WARP WireGuard demoted below measured subscription', () {
+      final ranked = rankScores(youtube(), const [
+        ExitScore(
+          tag: 'warp-team',
+          kind: ExitKind.warpTeam,
+          latencyMs: 120,
+          bandwidthMbps: 9,
+          successes: 5,
+        ),
+        ExitScore(
+          tag: 'sub-fast',
+          kind: ExitKind.subscription,
+          latencyMs: 210,
+          bandwidthMbps: 62,
+          successes: 5,
+        ),
+      ]);
+      expect(ranked.first.tag, 'sub-fast');
+    });
+
+    test('measured subscription beats unmeasured low-latency WARP', () {
+      final ranked = rankScores(youtube(), const [
+        ExitScore(tag: 'warp-free', kind: ExitKind.warpFree, latencyMs: 90),
+        ExitScore(
+          tag: 'sub',
+          kind: ExitKind.subscription,
+          latencyMs: 240,
+          bandwidthMbps: 45,
+          successes: 3,
+        ),
+      ]);
+      expect(ranked.first.tag, 'sub');
+    });
+
+    test('4K-good current still yields to >1.8x faster measured exit', () {
+      final decision = decideGroupSwitch(
+        group: youtube(),
+        currentTag: 'warp-team',
+        scores: const [
+          ExitScore(
+            tag: 'warp-team',
+            kind: ExitKind.warpTeam,
+            latencyMs: 150,
+            bandwidthMbps: 26,
+            successes: 5,
+          ),
+          ExitScore(
+            tag: 'sub-fast',
+            kind: ExitKind.subscription,
+            latencyMs: 210,
+            bandwidthMbps: 62,
+            successes: 5,
+          ),
+        ],
+      );
+      expect(decision.shouldSwitch, isTrue);
+      expect(decision.targetTag, 'sub-fast');
     });
   });
 }

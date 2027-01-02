@@ -280,6 +280,32 @@ class ServiceGroupEngine {
     for (final e in members.where((e) => e.tag == currentTag)) {
       add(e);
     }
+    if (planGroup.group.streaming) {
+      // REGRESSION GUARD (user: before home/Proton/WARP were added
+      // it was fast): streaming defaults to subscription nodes only
+      // — the previously-fast path. Special exits enter the race
+      // ONLY if already measured faster than the best subscription
+      // bandwidth, or if no subscription candidate exists. They
+      // are not latency/bandwidth-probed in streaming rounds, so
+      // they cannot steal probe bandwidth or slow selection.
+      final subsOnly =
+          members.where((e) => e.kind == ExitKind.subscription).toList()..sort(
+            (a, b) => (_scoreOf(a).latencyMs ?? 1 << 30).compareTo(
+              _scoreOf(b).latencyMs ?? 1 << 30,
+            ),
+          );
+      for (final e in subsOnly) {
+        add(e);
+      }
+      final bestSubBw = subsOnly
+          .map((e) => _scores[e.tag]?.bandwidthEma ?? 0)
+          .fold<double>(0, (a, b) => a > b ? a : b);
+      for (final e in members.where((e) => e.kind != ExitKind.subscription)) {
+        final bw = _scores[e.tag]?.bandwidthEma;
+        if (subsOnly.isEmpty || (bw != null && bw > bestSubBw)) add(e);
+      }
+      return picked;
+    }
     // Special exits always get probed (few, and they are the point
     // of Copilot/Gemini); WARP's 36 endpoints race via a rotating
     // window of the first few + any with known latency.
@@ -347,18 +373,42 @@ class ServiceGroupEngine {
     }
 
     await Future.wait([for (var i = 0; i < 6; i++) worker()]);
-    // Streaming: bandwidth-probe the latency leaders (<=4) plus
-    // the current pick. Automatic rounds pause while playback is
-    // healthy; a manual tap or collapsed playback forces it.
+    // Streaming: TRUE bandwidth race. Probe up to 6 exits with the
+    // large-file download: current pick + latency leaders +
+    // subscription leaders (bandwidth-measured first-class, not
+    // latency-only) + one WARP representative. WARP WireGuard that
+    // measures slow loses to measured subscription bandwidth and
+    // is demoted — it never霸位 on latency alone. Automatic rounds
+    // pause while playback is healthy; manual/collapse forces.
     if (group.streaming && (forceBandwidth || !_playing)) {
       final leaders = candidates.where((e) => fresh[e.tag] != null).toList()
         ..sort((a, b) => fresh[a.tag]!.compareTo(fresh[b.tag]!));
       final targets = <ExitCandidate>[];
-      for (final e in leaders) {
-        if (e.tag == currentTag && !targets.contains(e)) targets.add(e);
+      void addTarget(ExitCandidate e) {
+        if (targets.length < 6 && !targets.contains(e)) targets.add(e);
       }
-      for (final e in leaders.take(4)) {
-        if (!targets.contains(e)) targets.add(e);
+
+      for (final e in leaders.where((e) => e.tag == currentTag)) {
+        addTarget(e);
+      }
+      for (final e
+          in leaders.where((e) => e.kind == ExitKind.subscription).take(3)) {
+        addTarget(e);
+      }
+      for (final e in leaders.take(3)) {
+        addTarget(e);
+      }
+      for (final e
+          in leaders
+              .where(
+                (e) =>
+                    e.kind == ExitKind.warpFree || e.kind == ExitKind.warpTeam,
+              )
+              .take(1)) {
+        addTarget(e);
+      }
+      for (final e in leaders) {
+        addTarget(e);
       }
       for (final leader in targets) {
         await _probeBandwidth(planGroup, leader, force: forceBandwidth);
@@ -738,7 +788,6 @@ class ServiceGroupEngine {
   static Future<void> verifyHomeSlots({bool force = false}) async {
     if (!await VPNService.getStarted()) return;
     final last = _lastHomeVerifyAt;
-    final setting0 = SettingManager.getConfig();
     final anyUnknown = setting0.exitPool.homeSlots.any(
       (s) => s.latencyMs == null,
     );

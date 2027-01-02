@@ -699,10 +699,13 @@ List<ExitScore> rankScores(ServiceGroup group, List<ExitScore> scores) {
     // fast-latency exit is not buried, but measured bandwidth wins.
     final ms = s.latencyMs;
     if (ms == null) return 0;
-    if (ms <= 150) return 20;
-    if (ms <= 300) return 12;
-    if (ms <= 600) return 6;
-    return 2;
+    // Capped well below a measured-good exit: an unmeasured guess
+    // (e.g. WARP WireGuard with low latency) must never outrank a
+    // subscription node with measured sustained bandwidth.
+    if (ms <= 150) return 12;
+    if (ms <= 300) return 8;
+    if (ms <= 600) return 4;
+    return 1;
   }
 
   final sorted = [...scores]
@@ -824,9 +827,24 @@ GroupSwitchDecision decideGroupSwitch({
   // throughput) stays even if a faster candidate exists.
   if (group.streaming) {
     final playingHealthy =
-        playingThroughputMbps != null && playingThroughputMbps >= 8;
-    if (current.streamingGood || playingHealthy) {
+        playingThroughputMbps != null && playingThroughputMbps >= 20;
+    // A measured candidate sustaining >1.8x the current bandwidth
+    // wins even over a 4K-good current: official-client comparison
+    // is ~60Mbps sustained; settling for 25 while 60+ exists is
+    // exactly "不如官方流畅". Slow WARP WireGuard measured below a
+    // subscription node is demoted by the same rule — no霸位.
+    final bestMuchFaster =
+        (best.bandwidthMbps ?? 0) > (current.bandwidthMbps ?? 0) * 1.8 &&
+        (best.bandwidthMbps ?? 0) >= kStreamingGoodMbps;
+    if ((current.streamingGood || playingHealthy) && !bestMuchFaster) {
       return const GroupSwitchDecision.keep('当前流媒体出口够用（粘性）');
+    }
+    if (bestMuchFaster && !playingHealthy) {
+      return GroupSwitchDecision.switchTo(
+        best.tag,
+        '竞速测得 ${best.tag} 持续带宽 ${(best.bandwidthMbps!).toStringAsFixed(0)}Mbps，'
+        '明显快于当前 ${(current.bandwidthMbps ?? 0).toStringAsFixed(0)}Mbps，切换',
+      );
     }
     final collapsed =
         playingThroughputMbps != null && playingThroughputMbps < 8;
