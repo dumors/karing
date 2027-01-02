@@ -44,6 +44,12 @@ class SingboxInboundMixedOptions {
 }
 
 const String kOutboundTagUrltest = 'urltest';
+
+/// Selector wrapping route.final so candidate switching (validation,
+/// auto-apply, degraded switch) goes through clash_api
+/// PUT /proxies/easylink-select instead of regenerating the config
+/// and restarting the core per candidate.
+const String kOutboundTagSelector = 'easylink-select';
 const String kOutboundTagDirect = 'direct';
 const String kOutboundTagBlock = 'block';
 
@@ -213,12 +219,6 @@ class SingboxBuilderSettings {
   // referencing one by tag gets its definition emitted; unreferenced
   // definitions are not emitted (no needless remote downloads).
   List<Map<String, dynamic>> extraRuleSets = [];
-  // When non-empty, urltest groups containing this tag are pinned to
-  // just it. Set by post-connect validation after it proves this
-  // candidate opens a real site but the urltest group's current pick
-  // does not (or is unknown), so traffic really uses the validated
-  // node. Cleared on the next ordinary setServer.
-  String pinnedUrltestTag = '';
 
   bool ntpEnable = false;
   String ntpServer = 'time.windows.com';
@@ -255,6 +255,8 @@ class SingboxConfigBuilder {
     'groupid',
     'index',
     'latency',
+    'latency_history_ms',
+    'latency_updated_at',
     'attach',
     'outlet_ip',
     'outlet_region',
@@ -625,6 +627,7 @@ class SingboxConfigBuilder {
     // (tag-2, ...); group membership expands to all variants.
     final variants = <String, List<String>>{};
     final reservedTags = <String>{
+      kOutboundTagSelector,
       kOutboundTagUrltest,
       kOutboundTagDirect,
       kOutboundTagBlock,
@@ -695,13 +698,7 @@ class SingboxConfigBuilder {
     Map<String, dynamic> urltestGroup(String tag, List<String> members) => {
       'type': 'urltest',
       'tag': tag,
-      // Validation pin: a single-member group routes exactly through
-      // the candidate proven to open a real site.
-      'outbounds':
-          settings.pinnedUrltestTag.isNotEmpty &&
-              members.contains(settings.pinnedUrltestTag)
-          ? [settings.pinnedUrltestTag]
-          : members,
+      'outbounds': members,
       'url': settings.urlTestUrl,
       'interval': settings.urlTestInterval,
       'tolerance': settings.urlTestTolerance,
@@ -871,6 +868,7 @@ class SingboxConfigBuilder {
     // to the final outbound with a warning instead of emitting a
     // dangling reference.
     final knownOutboundTags = <String>{
+      kOutboundTagSelector,
       kOutboundTagUrltest,
       kOutboundTagDirect,
       kOutboundTagBlock,

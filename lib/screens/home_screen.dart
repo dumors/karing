@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inapp_notifications/flutter_inapp_notifications.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
 import 'package:karing/app/local_services/vpn_service.dart';
+import 'package:karing/app/modules/auto_latency_manager.dart';
 import 'package:karing/app/modules/auto_update_manager.dart';
 import 'package:karing/app/modules/biz.dart';
 import 'package:karing/app/modules/board_provider_manager.dart';
@@ -1069,6 +1070,53 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     ServerManager.onEventTestLatency(hashCode, _onEventTestLatency);
     AppLifecycleStateNofity.onStateResumed(hashCode, _onStateResumed);
     AppLifecycleStateNofity.onStatePaused(hashCode, _onStatePaused);
+
+    // Auto latency refresh / degraded-node switching. The manager
+    // owns policy + probing; switching goes through the same
+    // setServerAndReload path as a manual pick, with the reason
+    // shown as a notice (never a silent override of a manual pick).
+    AutoLatencyManager.setSwitchHandler((target, reason, notify) async {
+      if (!mounted) return 'home screen not mounted';
+      // Selector PUT first: no config regeneration, no core
+      // restart, measured latencies survive. Only if the selector
+      // switch is unavailable (core not running / old config
+      // without the selector) fall back to a full reload.
+      final switchError = await VPNService.switchToTag(
+        target.tag,
+        why: 'auto-latency',
+      );
+      _currentServer = target;
+      ServerManager.addRecent(target);
+      final use = ServerManager.getUse();
+      use.selectDefault = target.tag;
+      VPNService.setCurrent(target);
+      if (switchError != null) {
+        Log.w(
+          'auto-latency selector switch failed ($switchError), '
+          'falling back to reload',
+        );
+        _currentServerForUrltest.clear();
+        VPNService.setCurrentServerForUrltest(_currentServerForUrltest);
+        final err = await setServerAndReload(
+          'auto-latency',
+          disableShowAlertDialog: true,
+          reason: notify ? reason : '',
+        );
+        if (mounted) setState(() {});
+        return err?.message;
+      }
+      if (notify) {
+        _showNotifyContent(reason);
+      }
+      if (mounted) setState(() {});
+      return null;
+    });
+    AutoLatencyManager.start();
+    // Reopen case: lifecycle resume may have fired before this
+    // registration, so check staleness once explicitly.
+    Future.delayed(const Duration(seconds: 3), () {
+      AutoLatencyManager.maybeRefreshOnResume();
+    });
 
     if (Platform.isWindows || Platform.isLinux) {
       final registerErr = await SystemSchemeUtils.register(

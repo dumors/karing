@@ -160,9 +160,14 @@ void main() {
   });
 
   test(
-    'auto: dead current pick switches, pins config, then connected',
+    'auto: dead current pick switches via selector, NO core reload',
     () async {
       final savePath = await setServer(urltestSelection());
+      final switched = <String>[];
+      VPNService.selectorSwitchOverride = (tag) async {
+        switched.add(tag);
+        return null;
+      };
       VPNService.validationCurrentPickOverride = (_) async => 'node-a';
       scriptProbe({
         'node-a': ProbeResult.failure('node-a', '', 'i/o timeout'),
@@ -175,19 +180,38 @@ void main() {
       expect(await VPNService.getState(), FlutterVpnServiceState.connected);
       expect(VPNService.lastValidationOutcome?.validatedTag, 'node-b');
       expect(VPNService.lastValidationOutcome?.pinned, isTrue);
-      // Pinning reloads the core with urltest restricted to node-b, and
-      // the user's auto selection is preserved.
-      expect(nativeCalls, contains('reload'));
+      // Candidate switching is a clash_api selector PUT: the core is
+      // NOT reloaded/restarted, config on disk is untouched, and the
+      // user's auto selection is preserved.
+      expect(switched, ['node-b']);
+      expect(nativeCalls, isNot(contains('reload')));
       expect(VPNService.getCurrent().tag, kOutboundTagUrltest);
+      expect(
+        VPNService.selectorSwitchLog.join(),
+        contains('easylink-select -> node-b'),
+      );
       final config =
           jsonDecode(await File(savePath).readAsString())
               as Map<String, dynamic>;
+      final selector =
+          (config['outbounds'] as List).firstWhere(
+                (o) => o['type'] == 'selector',
+              )
+              as Map;
+      expect(selector['tag'], kOutboundTagSelector);
+      expect(selector['default'], kOutboundTagUrltest);
+      expect(
+        selector['outbounds'],
+        containsAll([kOutboundTagUrltest, 'node-a', 'node-b']),
+      );
+      expect((config['route'] as Map)['final'], kOutboundTagSelector);
+      // urltest group keeps all members (no pin-restriction).
       final urltest =
           (config['outbounds'] as List).firstWhere(
                 (o) => o['type'] == 'urltest',
               )
               as Map;
-      expect(urltest['outbounds'], ['node-b']);
+      expect(urltest['outbounds'], containsAll(['node-a', 'node-b']));
     },
   );
 

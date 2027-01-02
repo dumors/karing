@@ -265,6 +265,14 @@ class ProxyConfig {
   /// means "not measured (yet) in this session" — parsing and loading
   /// deliberately leave it empty (PLAN §6.3, no fake green).
   String latency = '';
+
+  /// Last measured delay (ms) and when it was measured (epoch ms),
+  /// persisted across restarts ONLY to rank auto-latency candidates
+  /// and judge staleness. Never shown as the current latency: the
+  /// display value [latency] still starts empty each session until
+  /// a fresh probe (no fake green from stale numbers).
+  int? latencyHistoryMs;
+  int? latencyUpdatedAtMs;
   String outletip = '';
   String outletregion = '';
   String attach = '';
@@ -321,6 +329,12 @@ class ProxyConfig {
     out['groupid'] = groupid;
     out['index'] = index;
     out['latency'] = latency;
+    if (latencyHistoryMs != null) {
+      out['latency_history_ms'] = latencyHistoryMs;
+    }
+    if (latencyUpdatedAtMs != null) {
+      out['latency_updated_at'] = latencyUpdatedAtMs;
+    }
     out['attach'] = attach;
     out['outlet_ip'] = outletip;
     out['outlet_region'] = outletregion;
@@ -336,9 +350,18 @@ class ProxyConfig {
     serverport = _asInt(map['server_port'] ?? map['serverport']);
     groupid = map['groupid']?.toString() ?? '';
     index = _asInt(map['index']);
-    // Deliberately NOT restoring map['latency']: a persisted number is
-    // not evidence the node works now (PLAN §6.3).
-    latency = '';
+    latencyHistoryMs = map['latency_history_ms'] is num
+        ? (map['latency_history_ms'] as num).toInt()
+        : null;
+    latencyUpdatedAtMs = map['latency_updated_at'] is num
+        ? (map['latency_updated_at'] as num).toInt()
+        : null;
+    // Restore the last measured value for display (with its
+    // timestamp): blanking it on every restart/core restart lost
+    // the user's measured data. Staleness is shown in the UI
+    // (grey ~) and triggers auto-refresh on resume; a stale value
+    // is never treated as proof the node works now.
+    latency = latencyHistoryMs?.toString() ?? '';
     attach = map['attach']?.toString() ?? '';
     outletip = map['outlet_ip']?.toString() ?? '';
     outletregion = map['outlet_region']?.toString() ?? '';

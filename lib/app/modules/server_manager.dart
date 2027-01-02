@@ -1527,11 +1527,26 @@ class ServerManager {
     return null;
   }
 
+  /// Record when this node's latency was measured (and the value,
+  /// for candidate ranking) so reopen/resume can tell stale data
+  /// from fresh. Display latency itself is never restored from
+  /// persistence.
+  static void _stampLatencyHistory(ProxyConfig config) {
+    config.latencyUpdatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    final parsed = int.tryParse(config.latency);
+    if (parsed != null && parsed > 0) {
+      config.latencyHistoryMs = parsed;
+    }
+  }
+
   static void updateByDelay(String delay, ProxyConfig config) {
     config.latency = delay;
+    _stampLatencyHistory(config);
     if (config.raw != null) {
       config.raw["groupid"] = config.groupid;
       config.raw["latency"] = config.latency;
+      config.raw["latency_history_ms"] = config.latencyHistoryMs;
+      config.raw["latency_updated_at"] = config.latencyUpdatedAtMs;
       config.raw["attach"] = config.attach;
       config.raw["outlet_ip"] = config.outletip;
       config.raw["outlet_region"] = config.outletregion;
@@ -1551,10 +1566,13 @@ class ServerManager {
       config.latency.replaceAll("https://checkip.amazonaws.com", "").trim();
       config.latency.replaceAll(SettingManager.getConfig().urlTest, "").trim();
     }
+    _stampLatencyHistory(config);
 
     if (config.raw != null) {
       config.raw["groupid"] = config.groupid;
       config.raw["latency"] = config.latency;
+      config.raw["latency_history_ms"] = config.latencyHistoryMs;
+      config.raw["latency_updated_at"] = config.latencyUpdatedAtMs;
       config.raw["attach"] = config.attach;
       config.raw["outlet_ip"] = config.outletip;
       config.raw["outlet_region"] = config.outletregion;
@@ -1693,12 +1711,19 @@ class ServerManager {
         for (var server in exist.servers) {
           latencys[server.tag] = server;
         }
-        // EasyLink: do not carry old latency values into a refreshed
-        // subscription. A stale number displayed as current availability
-        // is the fake-green failure this fork exists to fix; nodes start
-        // untested and must pass a fresh real-site check.
+        // Carry measured latency + timestamp across a subscription
+        // refresh (same tag): blanking it destroyed the user's
+        // speed-test results. The timestamp drives stale marking
+        // and auto-refresh; it is not proof of current availability.
         for (var server in item.servers) {
-          server.latency = "";
+          final old = latencys[server.tag];
+          if (old != null) {
+            server.latencyHistoryMs = old.latencyHistoryMs;
+            server.latencyUpdatedAtMs = old.latencyUpdatedAtMs;
+            server.latency = old.latencyHistoryMs?.toString() ?? "";
+          } else {
+            server.latency = "";
+          }
         }
         item.enable = exist.enable;
 

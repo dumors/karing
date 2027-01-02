@@ -64,12 +64,6 @@ class VPNService {
   // start/reload) ---
   static Set<String> _nodeTags = {};
   static String _effectiveFinalTag = '';
-  static ProxyConfig? _lastCurrent;
-  static SingboxExportType _lastExportType = SingboxExportType.karing;
-  static String? _lastHost;
-  static String _lastSecret = '';
-  static String _lastSavePath = '';
-  static VPNServiceSetServerOptions? _lastOptions;
   static bool _validating = false;
   static int _generation = 0;
 
@@ -94,12 +88,27 @@ class VPNService {
   /// diagnostics. Null until the first start/reload validates.
   static ValidationOutcome? lastValidationOutcome;
 
+  /// Selector-switch history for diagnostics: every candidate
+  /// switch (validation / auto-apply / degraded) with its
+  /// clash_api result, so a failure report shows what was tried
+  /// instead of only core-restart logs.
+  static final List<String> selectorSwitchLog = [];
+
+  /// Tag the selector defaults to in the generated config (the
+  /// effective final outbound before wrapping).
+  static String _selectorDefaultTag = '';
+
+  static String get selectorDefaultTag => _selectorDefaultTag;
+
   // Test hooks (unit tests mock ClashApi / native channel through
   // these instead of a live core). Production code leaves them null.
   static RealSiteProbe? validationProbeOverride;
   static Future<String?> Function(String finalTag)?
   validationCurrentPickOverride;
   static ValidationOptions? validationOptionsOverride;
+
+  /// Test hook replacing the clash_api selector PUT.
+  static Future<String?> Function(String tag)? selectorSwitchOverride;
   static String? ruleSetBaseDirOverride;
 
   /// Reset static state between unit tests.
@@ -111,20 +120,18 @@ class VPNService {
     _tunMode = false;
     _nodeTags = {};
     _effectiveFinalTag = '';
-    _lastCurrent = null;
-    _lastHost = null;
-    _lastSecret = '';
-    _lastSavePath = '';
-    _lastOptions = null;
     _validating = false;
     _generation++;
     _runtimeTracker.reset();
     _systemProxySetByUs = false;
     _coreStartedByThisProcess = false;
     lastValidationOutcome = null;
+    selectorSwitchLog.clear();
+    _selectorDefaultTag = '';
     validationProbeOverride = null;
     validationCurrentPickOverride = null;
     validationOptionsOverride = null;
+    selectorSwitchOverride = null;
     ruleSetBaseDirOverride = null;
     onEventStateChanged.clear();
   }
@@ -505,9 +512,8 @@ class VPNService {
     String? host,
     String secret,
     String finalTag,
-    Map<String, List<String>> customUrltests, {
-    String pinUrltestTag = '',
-  }) {
+    Map<String, List<String>> customUrltests,
+  ) {
     final setting = SettingManager.getConfig();
     final region = setting.regionCode.toLowerCase();
     final s = SingboxConfigBuilder.settings;
@@ -546,7 +552,6 @@ class VPNService {
     s.privateDirect = setting.privateDirect;
     s.finalOutboundTag = finalTag;
     s.customUrltests = customUrltests;
-    s.pinnedUrltestTag = pinUrltestTag;
     s.ntpEnable = setting.ntp.enable;
     s.ntpServer = setting.ntp.server;
     s.ntpPort = setting.ntp.port;
@@ -560,12 +565,8 @@ class VPNService {
     SingboxExportType type,
     String? host,
     String secret,
-    String savePath, {
-    // Internal: post-connect validation pinning the urltest group to
-    // the candidate it proved works. The user's selection ([current])
-    // is unchanged; the next ordinary setServer clears the pin.
-    String pinUrltestTag = '',
-  }) async {
+    String savePath,
+  ) async {
     _current = current;
     _tunMode = await getTunMode();
     if (current.groupid.isEmpty && current.tag.isEmpty) {
@@ -642,14 +643,7 @@ class VPNService {
         ? secret
         : (ClashApi.secret.isNotEmpty ? ClashApi.secret : _generateSecret());
     ClashApi.secret = effectiveSecret;
-    _applySettings(
-      type,
-      host,
-      effectiveSecret,
-      finalTag,
-      customUrltests,
-      pinUrltestTag: pinUrltestTag,
-    );
+    _applySettings(type, host, effectiveSecret, finalTag, customUrltests);
 
     final config = SingboxConfig();
     config.log = {
@@ -757,6 +751,34 @@ class VPNService {
       type,
     );
     options.warnings.addAll(config.route!.warnings);
+
+    // Wrap route.final in a selector outbound so candidate
+    // switching (validation walk, auto-apply after a speed test,
+    // degraded-node switch) is a clash_api PUT, never a config
+    // regeneration + core restart per candidate (that restart loop
+    // wiped measured latencies and still failed validation).
+    // Direct/block finals stay unwrapped: no candidate to switch.
+    final routeFinal = config.route!.finalOutbound;
+    _selectorDefaultTag = routeFinal;
+    if (routeFinal != kOutboundTagDirect &&
+        routeFinal != kOutboundTagBlock &&
+        routeFinal != kOutboundTagSelector) {
+      final memberTags = <String>{
+        for (final o in config.outbounds)
+          if (o is Map && o['tag'] != null) o['tag'].toString(),
+        for (final o in config.endpoints)
+          if (o is Map && o['tag'] != null) o['tag'].toString(),
+      }..remove(kOutboundTagSelector);
+      if (memberTags.contains(routeFinal)) {
+        config.outbounds.insert(0, {
+          'type': 'selector',
+          'tag': kOutboundTagSelector,
+          'outbounds': memberTags.toList(),
+          'default': routeFinal,
+        });
+        config.route!.finalOutbound = kOutboundTagSelector;
+      }
+    }
     config.experimental = SingboxConfigBuilder.experimental();
 
     try {
@@ -772,13 +794,9 @@ class VPNService {
     // outbound (a "final" diversion group can override the selection)
     // and the candidate node tags present in this config.
     _nodeTags = nodeTags;
-    _effectiveFinalTag = config.route!.finalOutbound;
-    _lastCurrent = current;
-    _lastExportType = type;
-    _lastHost = host;
-    _lastSecret = effectiveSecret;
-    _lastSavePath = savePath;
-    _lastOptions = options;
+    // Effective final BEFORE selector wrapping (validation logic
+    // reasons about urltest/manual/direct, not the selector).
+    _effectiveFinalTag = _selectorDefaultTag;
     return null;
   }
 
@@ -939,41 +957,34 @@ class VPNService {
     );
   }
 
-  /// Pin the urltest group to [tag]: regenerate the config with the
-  /// same user selection and reload the core. Returns null on success
-  /// or an error detail.
-  static Future<String?> _pinCandidate(String tag) async {
-    final current = _lastCurrent;
-    if (current == null || _lastSavePath.isEmpty) {
-      return 'no generated config to pin candidate $tag into';
+  /// Switch traffic to candidate [tag] through the selector
+  /// outbound via clash_api. No config regeneration, no core
+  /// restart: measured latencies and live connections survive.
+  /// Returns null on success or an error detail; every attempt is
+  /// recorded in [selectorSwitchLog] for diagnostics.
+  static Future<String?> switchToTag(String tag, {String why = ''}) async {
+    final controlPort = SettingManager.getConfig().proxy.controlPort;
+    final error = selectorSwitchOverride != null
+        ? await selectorSwitchOverride!(tag)
+        : await ClashApi.selectProxy(controlPort, kOutboundTagSelector, tag);
+    final entry =
+        '${DateTime.now().toIso8601String()} selector '
+        '$kOutboundTagSelector -> $tag'
+        '${why.isEmpty ? '' : ' ($why)'}: '
+        '${error == null ? 'ok' : 'FAILED $error'}';
+    selectorSwitchLog.add(entry);
+    if (selectorSwitchLog.length > 50) {
+      selectorSwitchLog.removeRange(0, selectorSwitchLog.length - 50);
     }
-    final options = VPNServiceSetServerOptions();
-    final template = _lastOptions;
-    if (template != null) {
-      options.disabledServerError = template.disabledServerError;
-      options.invalidServerError = template.invalidServerError;
-      options.expiredServerError = template.expiredServerError;
+    Log.i(entry);
+    if (error == null) {
+      _currentServerForUrltest.now = tag;
     }
-    final setError = await setServer(
-      current,
-      options,
-      _lastExportType,
-      _lastHost,
-      _lastSecret,
-      _lastSavePath,
-      pinUrltestTag: tag,
-    );
-    if (setError != null) return setError.message;
-    final reloadError = await FlutterVpnService.reload(
-      configPath: _configPath,
-      tunMode: _tunMode,
-      timeout: getTimeoutByOutboundCount(_nodeTags.length, _tunMode),
-    );
-    if (reloadError != null) return reloadError.message;
-    // Traffic now leaves through the pinned candidate.
-    _currentServerForUrltest.now = tag;
-    return null;
+    return error;
   }
+
+  static Future<String?> _pinCandidate(String tag) =>
+      switchToTag(tag, why: 'validation candidate');
 
   /// Core log tail (dial/DNS reasons) formatted for the failure
   /// message. Empty when the native side has no log.
@@ -1031,6 +1042,17 @@ class VPNService {
         return null;
       }
       _validating = false;
+      // All candidates failed: hand the selector back to its
+      // default (urltest group in auto mode) instead of leaving
+      // traffic pinned to the last failed candidate.
+      if (_selectorDefaultTag.isNotEmpty &&
+          _selectorDefaultTag != kOutboundTagDirect &&
+          _selectorDefaultTag != kOutboundTagBlock) {
+        await switchToTag(
+          _selectorDefaultTag,
+          why: 'validation failed, restore default',
+        );
+      }
       final logTail = await _coreLogTailForFailure();
       if (outcome.category == ConnectionFailureCategory.coreNotRunning) {
         await FlutterVpnService.stop();

@@ -1574,6 +1574,11 @@ class SettingConfigItemAutoSelect {
   Duration? selectedHealthCheckInterval;
   bool reTestIfNetworkUpdate = false;
   bool updateCurrentServerAfterManualUrltest = true;
+
+  /// 固定当前节点: when true, automatic latency refresh only
+  /// updates displayed numbers and never switches nodes. Default
+  /// false =测速完成自动切到最快能用节点.
+  bool lockCurrentServer = false;
   bool autoSelectServerIgnorePerProxyServer = false;
 
   Map<String, dynamic> toJson() {
@@ -1587,6 +1592,7 @@ class SettingConfigItemAutoSelect {
       'retest_if_network_udpate': reTestIfNetworkUpdate,
       'update_current_server_after_manual_urltest':
           updateCurrentServerAfterManualUrltest,
+      'lock_current_server': lockCurrentServer,
       'ignore_perproxy_server': autoSelectServerIgnorePerProxyServer,
     };
     return ret;
@@ -1639,6 +1645,7 @@ class SettingConfigItemAutoSelect {
     reTestIfNetworkUpdate = map["retest_if_network_udpate"] ?? false;
     updateCurrentServerAfterManualUrltest =
         map["update_current_server_after_manual_urltest"] ?? true;
+    lockCurrentServer = map["lock_current_server"] ?? false;
     autoSelectServerIgnorePerProxyServer =
         map["ignore_perproxy_server"] ?? false;
   }

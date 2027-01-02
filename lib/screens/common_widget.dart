@@ -21,6 +21,7 @@ class CommonWidget {
     bool isTesting,
     String latency, {
     void Function()? onTapLatencyReload,
+    bool stale = false,
   }) {
     final themeColor = Provider.of<Themes>(
       context,
@@ -83,7 +84,10 @@ class CommonWidget {
       );
     }
     Color? color;
-    if (la < 800) {
+    if (stale) {
+      // Old measurement: grey with ~ prefix, not fake-green.
+      color = Colors.grey;
+    } else if (la < 800) {
       color = ThemeDefine.kColorGreenBright;
     } else if (la < 1500) {
       color = themeColor;
@@ -104,7 +108,7 @@ class CommonWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              "$latency ms",
+              "${stale ? '~' : ''}$latency ms",
               style: TextStyle(
                 fontSize: ThemeConfig.kFontSizeListSubItem,
                 color: color,

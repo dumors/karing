@@ -203,6 +203,15 @@ class DiagnosticsExport {
         'last_validation ok=${outcome.ok} category=${outcome.category} '
         'message=${redact(outcome.message)}',
       );
+      for (final attempt in outcome.attempts) {
+        buf.writeln('validation_attempt ${redact(attempt.toString())}');
+      }
+    }
+    if (VPNService.selectorSwitchLog.isNotEmpty) {
+      buf.writeln('--- selector switches (no core restart) ---');
+      for (final entry in VPNService.selectorSwitchLog) {
+        buf.writeln(redact(entry));
+      }
     }
     buf.writeln('--- generated config summary (whitelist) ---');
     try {

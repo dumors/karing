@@ -2603,6 +2603,21 @@ class _SettingScreenState extends LasyRenderingState<SettingsScreen> {
       var settingConfig = SettingManager.getConfig();
       List<GroupItemOptions> options = [
         GroupItemOptions(
+          switchOptions: GroupItemSwitchOptions(
+            name: '固定当前节点（不自动切换）',
+            tips:
+                '默认关闭：回前台或手动测速完成后，自动切到最快能用节点，'
+                '不用再手动点自动选择。开启后只刷新延迟数字，节点固定不动。',
+            switchValue: settingConfig.autoSelect.lockCurrentServer,
+            onSwitch: (bool value) async {
+              settingConfig.autoSelect.lockCurrentServer = value;
+              SettingManager.setDirty(true);
+              SettingManager.save();
+              setState(() {});
+            },
+          ),
+        ),
+        GroupItemOptions(
           timerIntervalPickerOptions: GroupItemTimerIntervalPickerOptions(
             name: tcontext.SettingsScreen.autoSelectServerInterval,
             tips: tcontext.SettingsScreen.autoSelectServerIntervalTips,

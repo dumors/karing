@@ -67,6 +67,7 @@ class ClashApi {
     String method,
     String path, {
     Duration timeout = const Duration(seconds: 10),
+    String? requestBody,
   }) async {
     final client = HttpClient()..connectionTimeout = timeout;
     try {
@@ -74,6 +75,10 @@ class ClashApi {
       final req = await client.openUrl(method, uri).timeout(timeout);
       if (secret.isNotEmpty) {
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
+      }
+      if (requestBody != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(requestBody);
       }
       final resp = await req.close().timeout(timeout);
       final body = await resp.transform(utf8.decoder).join().timeout(timeout);
@@ -156,6 +161,30 @@ class ClashApi {
         error: ReturnResultError('parse urltest state failed: $e'),
       );
     }
+  }
+
+  /// Switch a selector outbound to [name] via clash_api
+  /// (PUT /proxies/{group}). This is THE candidate-switching path:
+  /// no config regeneration, no core restart, existing connections
+  /// and measured latencies survive. Returns null on success or an
+  /// error detail (also recorded by callers for diagnostics).
+  static Future<String?> selectProxy(
+    int controlPort,
+    String groupTag,
+    String name,
+  ) async {
+    final result = await _request(
+      controlPort,
+      'PUT',
+      '/proxies/${Uri.encodeComponent(groupTag)}',
+      requestBody: jsonEncode({'name': name}),
+      timeout: const Duration(seconds: 5),
+    );
+    if (result.error != null) return result.error!.message;
+    final status = result.data!.item1;
+    if (status == 200 || status == 204) return null;
+    return 'selector switch $groupTag -> $name failed: '
+        'HTTP $status ${result.data!.item2}';
   }
 
   /// Force the urltest group to re-probe now (official group delay API),

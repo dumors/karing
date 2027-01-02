@@ -1388,6 +1388,11 @@ class _ServerSelectScreenState extends LasyRenderingState<ServerSelectScreen> {
                       isTesting || isWaitTesting,
                       isTesting,
                       server.latency,
+                      stale:
+                          server.latencyUpdatedAtMs == null ||
+                          DateTime.now().millisecondsSinceEpoch -
+                                  server.latencyUpdatedAtMs! >
+                              const Duration(minutes: 10).inMilliseconds,
                       onTapLatencyReload: () async {
                         if (!await startVPN()) {
                           return;

@@ -313,8 +313,7 @@ void main() {
     expect(rule['rule_set'], containsAll(['ads', 'sub-set']));
   });
 
-  test('pinned urltest group contains only the validated candidate', () {
-    SingboxConfigBuilder.settings.pinnedUrltestTag = 'node-b';
+  test('urltest group keeps all members (switching is selector PUT)', () {
     final result = SingboxConfigBuilder.outbounds(
       kOutboundTagUrltest,
       {'node-a', 'node-b'},
@@ -334,7 +333,7 @@ void main() {
     expect(result.error, isNull);
     final urltest =
         result.data!.firstWhere((o) => (o as Map)['type'] == 'urltest') as Map;
-    expect(urltest['outbounds'], ['node-b']);
+    expect(urltest['outbounds'], containsAll(['node-a', 'node-b']));
   });
 
   test('default CN DNS lists overlapping produce unique server tags', () {

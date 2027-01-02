@@ -103,6 +103,7 @@ jobs:
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-core-start.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-core-start.txt"
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-delay.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-delay.txt"
           SING_BOX_BIN="$RUNNER_TEMP/sing-box-cli" bash tools/verify-connections.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-connections.txt"
+          bash tools/verify-selector.sh "$RUNNER_TEMP/sing-box-cli" 2>&1 | tee "$RUNNER_TEMP/ci-logs/verify-selector.txt"
 
       - name: Restore release keystore (optional)
         shell: bash
@@ -281,7 +282,7 @@ jobs:
           the core/ folder. Keep the core/ folder next to EasyLink.exe.
           EOF
           ls -R | head -50
-          powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath $env:RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip -Force"
+          powershell -NoProfile -Command 'Compress-Archive -Path * -DestinationPath "$env:RUNNER_TEMP\easylink-windows-amd64-v0.0.1.zip" -Force'
           ls -lh "$RUNNER_TEMP/easylink-windows-amd64-v0.0.1.zip"
 
       - name: Upload Windows amd64 artifact
