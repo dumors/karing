@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:karing/app/utils/accessibility_utils.dart';
 import 'package:karing/app/utils/app_utils.dart';
+import 'package:karing/app/utils/diagnostics_export.dart';
 import 'package:karing/app/utils/log.dart';
 import 'package:karing/app/utils/sentry_utils.dart';
 import 'package:karing/i18n/strings.g.dart';
@@ -52,6 +53,7 @@ class DialogUtils {
     bool showCopy = false,
     bool showFAQ = false,
     bool withVersion = false,
+    bool showDiagnostics = false,
     String? title,
   }) async {
     if (!context.mounted) {
@@ -70,13 +72,10 @@ class DialogUtils {
           "${AppUtils.getBuildinVersion()} ${Platform.operatingSystem}\n\n$text";
     }
 
-    const int kMaxLength = 1024;
-    if (text.length > kMaxLength) {
-      text = text.substring(
-        0,
-        kMaxLength,
-      ); //android https://www.cnblogs.com/yyhimmy/p/12583251.html
-    }
+    // No hard truncation: the old 1024-char cut silently dropped
+    // the core log tail from both the screenshot and the copy
+    // button, so connection failures came back undiagnosable.
+    // The body below scrolls instead.
 
     if (showFAQ && Platform.isAndroid) {
       String version = await FlutterVpnService.getSystemVersion();
@@ -105,10 +104,17 @@ class DialogUtils {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-              child: Text(
-                text,
-                style: const TextStyle(
-                  fontSize: ThemeConfig.kFontSizeListSubItem,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.5,
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    text,
+                    style: const TextStyle(
+                      fontSize: ThemeConfig.kFontSizeListSubItem,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -138,6 +144,21 @@ class DialogUtils {
                 ],
               ],
             ),
+            if (showDiagnostics) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                child: ElevatedButton(
+                  child: const Text('拷贝诊断信息'),
+                  onPressed: () async {
+                    try {
+                      final diag = await DiagnosticsExport.build();
+                      await Clipboard.setData(ClipboardData(text: diag));
+                    } catch (e) {}
+                  },
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             if (showFAQ) ...[
               Padding(

@@ -20,6 +20,7 @@ import 'package:karing/app/runtime/return_result.dart';
 import 'package:karing/app/utils/accessibility_utils.dart';
 import 'package:karing/app/utils/cloudflare_warp_api.dart';
 import 'package:karing/app/utils/device_utils.dart';
+import 'package:karing/app/utils/diagnostics_export.dart';
 import 'package:karing/app/utils/file_utils.dart';
 import 'package:karing/app/utils/path_utils.dart';
 import 'package:karing/app/utils/platform_utils.dart';
@@ -1319,6 +1320,24 @@ class _SettingScreenState extends LasyRenderingState<SettingsScreen> {
     groupOptions.add(
       GroupItem(
         options: [
+          GroupItemOptions(
+            pushOptions: GroupItemPushOptions(
+              name: '导出诊断（复制）',
+              onPush: () async {
+                final diag = await DiagnosticsExport.build();
+                try {
+                  await Clipboard.setData(ClipboardData(text: diag));
+                } catch (e) {}
+                if (!mounted) {
+                  return;
+                }
+                await DialogUtils.showAlertDialog(
+                  context,
+                  '诊断信息已复制（已脱敏，不含订阅链接和节点密钥），粘贴发给我即可。',
+                );
+              },
+            ),
+          ),
           GroupItemOptions(
             pushOptions: GroupItemPushOptions(
               name: tcontext.SettingsScreen.resetSettings,

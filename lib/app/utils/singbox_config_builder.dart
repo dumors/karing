@@ -301,9 +301,7 @@ class SingboxConfigBuilder {
         if (v == null) return;
         // Deep copy nested maps/lists: normalization below must not
         // mutate the persisted raw in place.
-        outbound[key] = (v is Map || v is List)
-            ? jsonDecode(jsonEncode(v))
-            : v;
+        outbound[key] = (v is Map || v is List) ? jsonDecode(jsonEncode(v)) : v;
       });
     } else {
       outbound = {};
@@ -314,6 +312,11 @@ class SingboxConfigBuilder {
     // ?ed= extraction) never reach those nodes. Generation is the
     // one path every stored node passes through.
     ProxyConfUtils.normalizeTransportTls(outbound);
+    // A subscription-supplied domain_resolver can point at a tag
+    // that does not exist here (or at fakeip), silently breaking
+    // every node dial; node hostnames always resolve through
+    // route.default_domain_resolver (dns-resolver).
+    outbound.remove('domain_resolver');
     outbound['type'] = type;
     outbound['tag'] = server.tag;
     // A dialer detour to the empty built-in direct outbound is the
@@ -385,11 +388,43 @@ class SingboxConfigBuilder {
     List<dynamic> parseGroup(
       List<String> urls,
       String groupTag,
-      String? groupDetour,
-    ) {
-      // First server gets the stable group tag (dns.final / rules refer
-      // to it); extra servers keep their derived tags as fallbacks.
-      final parsed = SingboxDNSTryParseList(urls, groupDetour, resolver);
+      String? groupDetour, {
+      bool preferUdpPrimary = false,
+    }) {
+      // The group tag (dns.final / rules refer to it) must land on a
+      // server that can actually resolve on its own: official
+      // sing-box has NO in-group fallback, extra servers in the list
+      // are never tried. The default resolver/direct lists start
+      // with `local`, which on Android depends on the platform
+      // LocalDNSTransport alone — if that path fails or returns
+      // polluted answers, every node hostname dial fails with it
+      // (326 nodes, 2 alive). Promote the first non-local server to
+      // primary; `local` stays defined as an extra.
+      // Prefer plain UDP (223.6.6.6 / 8.8.8.8 class) as primary: it
+      // needs no TLS handshake and no domain resolution of its own,
+      // unlike DoH to 1.1.1.1 which is reset on some CN networks.
+      int schemeRank(String u) {
+        final s = u.trim().toLowerCase();
+        if (s.startsWith('udp://')) return 0;
+        if (s.startsWith('tcp://')) return 1;
+        if (s.startsWith('https://')) return 2;
+        if (s.startsWith('tls://')) return 3;
+        if (s == 'local') return 5;
+        return 4;
+      }
+
+      // Only the resolver group (node hostname dials) gets the
+      // reordered primary; direct/proxy groups keep list order so
+      // local-name resolution via `local` is not broken.
+      final ordered = preferUdpPrimary
+          ? (urls.asMap().entries.toList()..sort((a, b) {
+                  final r = schemeRank(a.value).compareTo(schemeRank(b.value));
+                  return r != 0 ? r : a.key.compareTo(b.key);
+                }))
+                .map((e) => e.value)
+                .toList()
+          : urls;
+      final parsed = SingboxDNSTryParseList(ordered, groupDetour, resolver);
       if (parsed.error != null) throw parsed.error!;
       final servers = parsed.data!;
       servers.first.tag = groupTag;
@@ -451,7 +486,14 @@ class SingboxConfigBuilder {
       // start ("detour to an empty direct outbound makes no sense"),
       // which `sing-box check` does not catch. Null detour is the
       // same direct routing.
-      addGroup(parseGroup(settings.resolverDns, resolverTag, null));
+      addGroup(
+        parseGroup(
+          settings.resolverDns,
+          resolverTag,
+          null,
+          preferUdpPrimary: true,
+        ),
+      );
       addGroup(parseGroup(settings.directDns, 'dns-direct', null));
       addGroup(
         parseGroup(
@@ -472,9 +514,29 @@ class SingboxConfigBuilder {
           'server': 'dns-fakeip',
         });
       }
+      // Local names must stay local even though the resolver
+      // primary is now a public UDP server (localhost via
+      // 223.6.6.6 would NXDOMAIN / leak).
+      addServer({'type': 'local', 'tag': 'dns-local'}, primary: true);
+      addServer({
+        'type': 'hosts',
+        'tag': 'dns-hosts',
+        'predefined': {
+          'localhost': ['127.0.0.1'],
+        },
+      }, primary: true);
+      // (Separate rules: different fields in one rule are ANDed.)
+      dns.rules.insert(0, {
+        'domain_suffix': ['.local', '.lan', '.home'],
+        'server': 'dns-local',
+      });
+      dns.rules.insert(0, {
+        'domain': ['localhost'],
+        'server': 'dns-hosts',
+      });
       // Resolving outbound server hostnames must not depend on the proxy
       // itself being up.
-      dns.rules.insert(0, {'outbound': 'any', 'server': resolverTag});
+      dns.rules.insert(2, {'outbound': 'any', 'server': resolverTag});
       if (settings.dnsProxyResolveMode == 'direct') {
         dns.finalServer = 'dns-direct';
       }
@@ -1021,8 +1083,7 @@ class SingboxConfigBuilder {
             'format': definition['format']?.toString() ?? 'binary',
             if (definition['url'] != null) 'url': definition['url'],
             if (definition['path'] != null) 'path': definition['path'],
-            if (downloadDetour.isNotEmpty)
-              'download_detour': downloadDetour,
+            if (downloadDetour.isNotEmpty) 'download_detour': downloadDetour,
             if (definition['update_interval'] != null)
               'update_interval': definition['update_interval'],
           }),

@@ -121,6 +121,7 @@ class CommonDialog {
       showCopy: true,
       showFAQ: true,
       withVersion: true,
+      showDiagnostics: true,
     );
   }
 

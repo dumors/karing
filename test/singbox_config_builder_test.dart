@@ -189,7 +189,18 @@ void main() {
     expect(servers, isNotEmpty);
     for (final server in servers) {
       expect(
-        ['udp', 'tcp', 'tls', 'https', 'quic', 'h3', 'local', 'dhcp', 'fakeip'],
+        [
+          'udp',
+          'tcp',
+          'tls',
+          'https',
+          'quic',
+          'h3',
+          'local',
+          'dhcp',
+          'fakeip',
+          'hosts',
+        ],
         contains(server['type']),
         reason: 'non-official DNS server type: ${server['type']}',
       );
@@ -544,11 +555,7 @@ void main() {
           'server': 'c.example.com',
           'detour': 'node-a',
         },
-        {
-          'type': 'wireguard',
-          'tag': 'node-d',
-          'detour': 'direct',
-        },
+        {'type': 'wireguard', 'tag': 'node-d', 'detour': 'direct'},
       ],
       null,
       {},
@@ -607,10 +614,11 @@ void main() {
     final byTag = {
       for (final d in route.ruleSet) (d as Map)['tag'] as String: d,
     };
-    expect((byTag['direct-set'] as Map).containsKey('download_detour'),
-        isFalse);
-    expect((byTag['gone-set'] as Map).containsKey('download_detour'),
-        isFalse);
+    expect(
+      (byTag['direct-set'] as Map).containsKey('download_detour'),
+      isFalse,
+    );
+    expect((byTag['gone-set'] as Map).containsKey('download_detour'), isFalse);
     expect((byTag['proxy-set'] as Map)['download_detour'], 'urltest');
     expect(route.warnings.join(), contains('removed-node'));
   });

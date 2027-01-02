@@ -80,7 +80,7 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
         // validation failures surface the core's own dial/DNS reason
         // from here instead of leaving the user with "unknown".
         private val coreLog = ArrayDeque<String>()
-        private const val CORE_LOG_MAX = 500
+        private const val CORE_LOG_MAX = 2000
 
         internal fun appendCoreLog(message: String) {
             synchronized(coreLog) {
@@ -208,6 +208,7 @@ class VpnServiceImpl : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun startCore(configPath: String) {
+        appendCoreLog("=== EasyLink core start ${java.util.Date()} ===")
         setState(this, VpnState.CONNECTING)
         try {
             val configContent = File(configPath).readText()

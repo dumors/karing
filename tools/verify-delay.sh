@@ -153,7 +153,10 @@ delay_check() {
   local control_port="$1" tag="$2"
   local encoded url body
   encoded="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$tag")"
-  url="$(python3 -c 'import urllib.parse;print(urllib.parse.quote("https://localhost:18443/",safe=""))')"
+  # 127.0.0.1 (cert has IP SAN), not localhost: outbound dials
+  # resolve via default_domain_resolver (public UDP primary), which
+  # rightly refuses localhost; the rig must not depend on that.
+  url="$(python3 -c 'import urllib.parse;print(urllib.parse.quote("https://127.0.0.1:18443/",safe=""))')"
   body="$(curl -s -m 15 -H "Authorization: Bearer test-secret" \
     "http://127.0.0.1:$control_port/proxies/$encoded/delay?timeout=8000&url=$url")"
   echo "delay[$tag] -> $body"

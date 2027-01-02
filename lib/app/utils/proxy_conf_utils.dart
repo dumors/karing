@@ -1063,7 +1063,7 @@ class ProxyConfUtils {
     }
     final fp = q['fp'] ?? q['fingerprint'];
     if (fp != null && fp.isNotEmpty) {
-      tls['utls'] = {'enabled': true, 'fingerprint': fp};
+      tls['utls'] = {'enabled': true, 'fingerprint': fp.toLowerCase()};
     }
     final ech = q['ech'];
     if (ech != null && ech.isNotEmpty) {
@@ -1916,6 +1916,21 @@ class ProxyConfUtils {
     if (server.isEmpty || port == 0) {
       throw FormatException('Clash proxy "$name" missing server/port');
     }
+    // Wrapper layers the official core cannot reproduce: stripping
+    // them silently would import a node that can never handshake.
+    for (final wrapper in [
+      'shadow-tls-opts',
+      'restls-opts',
+      'jls-opts',
+      'smux',
+    ]) {
+      if (_asStringMap(p[wrapper]).isNotEmpty) {
+        throw FormatException(
+          'Clash proxy "$name" uses $wrapper, which the official '
+          'sing-box core does not support; node rejected explicitly.',
+        );
+      }
+    }
     final raw = <String, dynamic>{
       'type': type,
       'tag': name.isEmpty ? '$type-$server' : name,
@@ -2025,11 +2040,17 @@ class ProxyConfUtils {
         copy('private-key', 'private_key');
         break;
     }
-    // TLS / reality.
+    // TLS / reality. Some panels omit `tls: true` while still
+    // carrying servername/sni/alpn/client-fingerprint; mihomo treats
+    // those as TLS nodes, so infer instead of generating a plain
+    // outbound that can never handshake with a TLS endpoint.
     final realityOpts = _asStringMap(p['reality-opts']);
     final tlsEnabled =
         clashBool(p['tls']) ||
         realityOpts.isNotEmpty ||
+        (p['servername']?.toString().isNotEmpty ?? false) ||
+        (p['sni']?.toString().isNotEmpty ?? false) ||
+        (p['client-fingerprint']?.toString().isNotEmpty ?? false) ||
         type == 'trojan' ||
         type == 'anytls' ||
         type == 'hysteria' ||
@@ -2037,7 +2058,8 @@ class ProxyConfUtils {
         type == 'tuic';
     if (tlsEnabled) {
       final tls = <String, dynamic>{'enabled': true};
-      final sni = p['sni'] ?? p['servername'];
+      final sniRaw = p['sni']?.toString() ?? '';
+      final sni = sniRaw.isNotEmpty ? sniRaw : p['servername'];
       if (sni != null && sni.toString().isNotEmpty) {
         tls['server_name'] = sni.toString();
       }
@@ -2045,10 +2067,16 @@ class ProxyConfUtils {
       final alpn = p['alpn'];
       if (alpn is List && alpn.isNotEmpty) {
         tls['alpn'] = alpn.map((e) => e.toString()).toList();
+      } else if (alpn is String && alpn.isNotEmpty) {
+        tls['alpn'] = alpn
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
       }
       final fp = p['client-fingerprint']?.toString() ?? '';
       if (fp.isNotEmpty) {
-        tls['utls'] = {'enabled': true, 'fingerprint': fp};
+        tls['utls'] = {'enabled': true, 'fingerprint': fp.toLowerCase()};
       }
       if (realityOpts.isNotEmpty) {
         tls['reality'] = {
@@ -2069,27 +2097,64 @@ class ProxyConfUtils {
       }
       raw['tls'] = tls;
     }
-    // Transport.
-    final network = (p['network']?.toString() ?? '').toLowerCase();
+    // Transport. Panels sometimes omit `network` while still
+    // carrying ws-opts/grpc-opts/h2-opts/http-opts/xhttp-opts;
+    // ignoring those opts silently generates a plain-TCP outbound
+    // that can never connect (326 nodes imported, almost none
+    // dialable). Infer the transport from the opts present, and
+    // fail loudly for transports the official core does not have.
+    var network = (p['network']?.toString() ?? '').toLowerCase();
+    // xray-style aliases some converters emit.
+    if (network == 'raw' || network == 'none') network = 'tcp';
+    if (network == 'websocket') network = 'ws';
+    if (network.isEmpty) {
+      if (_asStringMap(p['xhttp-opts']).isNotEmpty) {
+        network = 'xhttp';
+      } else if (_asStringMap(p['ws-opts']).isNotEmpty ||
+          (p['ws-path']?.toString().isNotEmpty ?? false) ||
+          _asStringMap(p['ws-headers']).isNotEmpty) {
+        network = 'ws';
+      } else if (_asStringMap(p['grpc-opts']).isNotEmpty) {
+        network = 'grpc';
+      } else if (_asStringMap(p['h2-opts']).isNotEmpty) {
+        network = 'h2';
+      } else if (_asStringMap(p['http-opts']).isNotEmpty) {
+        network = 'http';
+      }
+    }
     if (network == 'ws') {
       final opts = _asStringMap(p['ws-opts']);
-      final headers = _asStringMap(opts['headers']);
-      if (clashBool(opts['v2ray-http-upgrade'])) {
+      // Legacy top-level ws-path/ws-headers (old Clash shape).
+      final headers = _asStringMap(opts['headers']).isNotEmpty
+          ? _asStringMap(opts['headers'])
+          : _asStringMap(p['ws-headers']);
+      final wsPath =
+          opts['path']?.toString() ?? p['ws-path']?.toString() ?? '/';
+      if (clashBool(opts['v2ray-http-upgrade']) ||
+          clashBool(opts['v2ray-http-upgrade-fast-open'])) {
         raw['transport'] = {
           'type': 'httpupgrade',
           if ((headers['Host'] ?? headers['host'] ?? '').toString().isNotEmpty)
             'host': (headers['Host'] ?? headers['host']).toString(),
-          'path': opts['path']?.toString() ?? '/',
+          'path': wsPath,
+          if (headers.isNotEmpty) 'headers': headers,
         };
       } else {
+        final maxEarlyData = _asInt(opts['max-early-data']);
+        final earlyDataHeader =
+            opts['early-data-header-name']?.toString() ?? '';
         raw['transport'] = {
           'type': 'ws',
-          'path': opts['path']?.toString() ?? '/',
+          'path': wsPath,
           if (headers.isNotEmpty) 'headers': headers,
-          if (_asInt(opts['max-early-data']) > 0)
-            'max_early_data': _asInt(opts['max-early-data']),
-          if ((opts['early-data-header-name']?.toString() ?? '').isNotEmpty)
-            'early_data_header_name': opts['early-data-header-name'],
+          if (maxEarlyData > 0) 'max_early_data': maxEarlyData,
+          // Without a header name sing-box appends early data to
+          // the path, which CF-style endpoints reject; default to
+          // the Sec-WebSocket-Protocol mode panels expect.
+          if (maxEarlyData > 0)
+            'early_data_header_name': earlyDataHeader.isNotEmpty
+                ? earlyDataHeader
+                : 'Sec-WebSocket-Protocol',
         };
       }
     } else if (network == 'grpc') {
@@ -2100,17 +2165,38 @@ class ProxyConfUtils {
       };
     } else if (network == 'h2') {
       final opts = _asStringMap(p['h2-opts']);
+      final hosts = opts['host'] is List
+          ? (opts['host'] as List).map((e) => e.toString()).toList()
+          : ((opts['host']?.toString().isNotEmpty ?? false)
+                ? [opts['host'].toString()]
+                : <String>[]);
       raw['transport'] = {
         'type': 'http',
-        if (opts['host'] is List)
-          'host': (opts['host'] as List).map((e) => e.toString()).toList(),
+        if (hosts.isNotEmpty) 'host': hosts,
         'path': opts['path']?.toString() ?? '/',
       };
     } else if (network == 'http') {
       final opts = _asStringMap(p['http-opts']);
+      final headers = _asStringMap(opts['headers']);
+      final hostHeader = headers['Host'] ?? headers['host'];
       raw['transport'] = {
         'type': 'http',
-        'path': (opts['path'] as List?)?.firstOrNull?.toString() ?? '/',
+        if (hostHeader is List)
+          'host': hostHeader.map((e) => e.toString()).toList()
+        else if ((hostHeader?.toString().isNotEmpty ?? false))
+          'host': [hostHeader.toString()],
+        'path': opts['path'] is List
+            ? (opts['path'] as List).firstOrNull?.toString() ?? '/'
+            : (opts['path']?.toString() ?? '/'),
+      };
+    } else if (network == 'httpupgrade' || network == 'http-upgrade') {
+      final opts = _asStringMap(p['ws-opts']);
+      final headers = _asStringMap(opts['headers']);
+      raw['transport'] = {
+        'type': 'httpupgrade',
+        if ((headers['Host'] ?? headers['host'] ?? '').toString().isNotEmpty)
+          'host': (headers['Host'] ?? headers['host']).toString(),
+        'path': opts['path']?.toString() ?? '/',
       };
     } else if (network.isNotEmpty && network != 'tcp') {
       throw FormatException(
